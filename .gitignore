@@ -1,0 +1,42 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
+# Virtual environments and local environment files
+.venv/
+venv/
+env/
+ENV/
+.env
+.env.*
+!.env.example
+
+# Training artifacts: checkpoints, metrics, and gameplay recordings
+/runs/
+*.pt
+*.pth
+*.ckpt
+*.mp4
+*.avi
+events.out.tfevents.*
+
+# Build and test outputs
+build/
+dist/
+site/
+*.egg-info/
+htmlcov/
+.coverage
+.coverage.*
+
+# Editor and operating-system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
