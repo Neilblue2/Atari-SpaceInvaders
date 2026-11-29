@@ -21,10 +21,10 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=Path("runs/experiments"))
     parser.add_argument("--experiments", nargs="+", choices=EXPERIMENTS, default=list(EXPERIMENTS))
     parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
-    parser.add_argument("--total-steps", type=int, default=2_500_000)
+    parser.add_argument("--total-steps", type=int, default=10_000_000)
     parser.add_argument("--eval-interval", type=int, default=62_500)
     parser.add_argument("--eval-episodes", type=int, default=10)
-    parser.add_argument("--replay-capacity", type=int, default=250_000)
+    parser.add_argument("--replay-capacity", type=int, default=500_000)
     parser.add_argument("--learning-starts", type=int, default=25_000)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--num-envs", type=int, default=8)
@@ -32,6 +32,13 @@ def main():
     parser.add_argument("--held-out-horizon", type=int, default=1000)
     parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     args = parser.parse_args()
+    if args.num_envs <= 0 or args.eval_interval <= 0 or args.total_steps <= 0:
+        parser.error("--num-envs, --eval-interval, and --total-steps must be positive.")
+    if args.total_steps % args.num_envs:
+        parser.error("--total-steps must be divisible by --num-envs.")
+    checkpoint_interval = (
+        (args.eval_interval + args.num_envs - 1) // args.num_envs
+    ) * args.num_envs
     for experiment in args.experiments:
         for seed in args.seeds:
             output = args.output_dir / experiment / f"seed_{seed}"
@@ -49,6 +56,7 @@ def main():
                     "learning_starts": args.learning_starts,
                     "batch_size": args.batch_size,
                     "eval_interval": args.eval_interval,
+                    "checkpoint_interval": checkpoint_interval,
                     "eval_episodes": args.eval_episodes,
                     "held_out_count": args.held_out_count,
                     "held_out_horizon": args.held_out_horizon,
@@ -84,6 +92,7 @@ def main():
                        "--num-envs", str(args.num_envs),
                        "--held-out-count", str(args.held_out_count), "--held-out-horizon", str(args.held_out_horizon),
                        "--train-frequency", "1", "--epsilon-anneal-steps", "500000",
+                       "--checkpoint-interval", str(checkpoint_interval),
                        "--priority-beta-anneal-steps", str(args.total_steps), "--priority-epsilon", "0.01"]
             if config_path.exists():
                 command.extend(["--resume", str(resume_path)])

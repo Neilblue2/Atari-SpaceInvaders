@@ -4,7 +4,12 @@ import json
 from pathlib import Path
 import numpy as np
 from rliable import metrics
-from arch.bootstrap import IIDBootstrap
+
+
+def bootstrap_iqm_interval(values: np.ndarray, reps: int, rng: np.random.Generator) -> list[float]:
+    indices = rng.integers(0, len(values), size=(reps, len(values)))
+    estimates = np.asarray([metrics.aggregate_iqm(values[index]) for index in indices])
+    return np.percentile(estimates, [2.5, 97.5]).tolist()
 
 
 def main():
@@ -12,6 +17,10 @@ def main():
     parser.add_argument("directory", type=Path, nargs="?", default=Path("runs/experiments"))
     parser.add_argument("--reps", type=int, default=2000)
     args = parser.parse_args()
+    if args.reps <= 0:
+        parser.error("--reps must be positive.")
+    if not args.directory.is_dir():
+        parser.error(f"Experiment directory does not exist: {args.directory}")
     scores = {}
     seed_ids = {}
     action_meanings_by_experiment = {}
@@ -70,8 +79,9 @@ def main():
         scores[experiment.name] = values
         seed_ids[experiment.name] = run_seed_ids
         curves[experiment.name] = run_curves
-        bootstrap = IIDBootstrap(values, seed=202600)
-        interval = bootstrap.conf_int(lambda sample: metrics.aggregate_iqm(sample), reps=args.reps, method="percentile")
+        interval = bootstrap_iqm_interval(
+            values, args.reps, np.random.default_rng(202600)
+        )
         actions = np.sum([ep["action_counts"] for ep in behaviors], axis=0)
         total = max(int(actions.sum()), 1)
         action_meanings = action_meanings_by_experiment.get(

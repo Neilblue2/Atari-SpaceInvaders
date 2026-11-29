@@ -27,7 +27,7 @@
 
 ---
 
-## 3. 核心对比与消融实验总表（全组 10M `env frames` × 3 Seeds `{0, 1, 2}`）
+## 3. 核心对比与消融实验总表（全组 40M `env frames` × 3 Seeds `{0, 1, 2}`）
 
 | 实验编号 | 模型 / 变体名称 | Commit Hash | Final IQM Score (95% CI) | Steps-to-Threshold (350 / 500) | Best Eval Score (参考) | Held-out $Q_{\text{bias}}$ (末期) | 单组平均耗时 (h) |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |

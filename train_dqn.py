@@ -494,6 +494,10 @@ def main() -> None:
         metadata["torch"] = torch.__version__
         metadata["gymnasium"] = importlib.metadata.version("gymnasium")
         metadata["ale_py"] = importlib.metadata.version("ale-py")
+        metadata["numpy"] = np.__version__
+        metadata["opencv"] = importlib.metadata.version("opencv-python-headless")
+        metadata["rliable"] = importlib.metadata.version("rliable")
+        metadata["matplotlib"] = importlib.metadata.version("matplotlib")
         metadata["gpu"] = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
         metadata["commit"] = git.stdout.strip() if git.returncode == 0 else None
         status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True)
