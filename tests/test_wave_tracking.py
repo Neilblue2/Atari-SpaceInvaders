@@ -5,12 +5,12 @@ from pathlib import Path
 
 import numpy as np
 
-from train_dqn import (
+from scripts.metrics import (
     METRIC_FIELDS,
     EvaluationResult,
     WaveTracker,
-    _append_evaluation_results,
-    _ensure_metrics_schema,
+    append_evaluation_results,
+    ensure_metrics_schema,
 )
 
 
@@ -55,7 +55,7 @@ class WaveTrackerTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            _ensure_metrics_schema(path)
+            ensure_metrics_schema(path)
 
             with path.open(newline="", encoding="utf-8") as metrics_file:
                 reader = csv.DictReader(metrics_file)
@@ -67,7 +67,7 @@ class WaveTrackerTests(unittest.TestCase):
     def test_evaluation_rows_record_max_wave(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "metrics.csv"
-            _append_evaluation_results(
+            append_evaluation_results(
                 path,
                 step=5_000_000,
                 results=[EvaluationResult(score=600.0, length=800, max_wave=2)],

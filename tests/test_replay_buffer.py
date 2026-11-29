@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from train_dqn import FrameReplayBuffer, SumTree
+from scripts.replay import FrameReplayBuffer, SumTree
 
 
 def observation(value: int) -> np.ndarray:
@@ -10,6 +10,33 @@ def observation(value: int) -> np.ndarray:
 
 
 class FrameReplayBufferTests(unittest.TestCase):
+    def test_vectorized_lanes_keep_independent_frame_stacks(self) -> None:
+        replay = FrameReplayBuffer(capacity=16, seed=0, num_envs=2)
+        replay.start(observation(10), env_id=0)
+        replay.start(observation(100), env_id=1)
+        replay.add_batch(
+            np.asarray([0, 1]),
+            np.asarray([0.0, 0.0]),
+            np.asarray([False, False]),
+            np.stack([observation(20), observation(110)]),
+        )
+        replay.start_episode(observation(200), env_id=1)
+        replay.add_batch(
+            np.asarray([2, 3]),
+            np.asarray([0.0, 0.0]),
+            np.asarray([False, False]),
+            np.stack([observation(30), observation(210)]),
+        )
+
+        np.testing.assert_array_equal(
+            replay._stack(int(replay.transition_frame_ids[2]))[:, 0, 0],
+            [10, 10, 10, 20],
+        )
+        np.testing.assert_array_equal(
+            replay._stack(int(replay.transition_frame_ids[3]))[:, 0, 0],
+            [200, 200, 200, 200],
+        )
+
     def test_reset_starts_a_fresh_repeated_frame_stack(self) -> None:
         replay = FrameReplayBuffer(capacity=8, seed=0)
         replay.start(observation(10))

@@ -3,3 +3,5 @@ ale-py>=0.10
 opencv-python-headless>=4.8
 torch>=2.0
 numpy>=1.24
+rliable>=1.2
+matplotlib>=3.5

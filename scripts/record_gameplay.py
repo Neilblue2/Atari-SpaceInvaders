@@ -9,7 +9,8 @@ import cv2
 import numpy as np
 import torch
 
-from train_dqn import QNetwork, make_env
+from scripts.environment import make_env
+from scripts.model import QNetwork
 
 
 def parse_args() -> argparse.Namespace:
@@ -42,16 +43,20 @@ def main() -> None:
     )
 
     checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=False)
-    network = QNetwork(int(checkpoint["action_count"])).to(device)
+    network = QNetwork(int(checkpoint["action_count"]), dueling=checkpoint.get("algorithm") in ("dueling-dqn", "d3qn")).to(device)
     network.load_state_dict(checkpoint["online_state_dict"])
     network.eval()
     algorithm = str(checkpoint.get("algorithm", "dqn")).upper()
     title = f"SPACE INVADERS  |  {algorithm.replace('-', ' ')}"
     raw_frames: list[np.ndarray] = []
+    config_path = args.checkpoint.parent / "config.json"
+    import json
+    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
     env = make_env(
         args.seed,
         render_mode="rgb_array",
         raw_frame_callback=raw_frames.append,
+        max_pool=not config.get("no_max_pool", False),
     )
 
     fps = 60
@@ -92,7 +97,7 @@ def main() -> None:
                 raise RuntimeError("No raw Atari frames were captured for this action.")
             score += float(reward)
             lives = env.unwrapped.ale.lives()
-            game_over = terminated or lives <= 0
+            game_over = terminated or truncated or lives <= 0
             time_limit_reached = time_limit_reached or truncated
 
             for raw_frame in raw_frames:
@@ -133,7 +138,7 @@ def main() -> None:
     if not game_over:
         raise RuntimeError("Recording stopped before the player's lives were exhausted.")
     if time_limit_reached and lives > 0:
-        print("The environment time limit was reached; recording continued until game over.")
+        print("The recording ended at the environment time limit.")
     print(
         f"Recorded {frames_written} frames at {fps} fps "
         f"({frames_written / fps:.1f} seconds)."

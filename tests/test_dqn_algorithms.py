@@ -7,17 +7,19 @@ import numpy as np
 import torch
 from torch import nn
 
-from train_dqn import (
-    EvaluationResult,
-    FrameReplayBuffer,
-    QNetwork,
-    _bootstrap_q_values,
-    _save_periodic_checkpoints,
-    _update_best_checkpoint,
+from scripts.checkpoints import (
+    save_periodic_checkpoints,
+    update_best_checkpoint,
+)
+from scripts.learning import (
+    bootstrap_q_values,
     optimize,
-    parse_args,
     priority_beta_at,
 )
+from scripts.metrics import EvaluationResult
+from scripts.model import QNetwork
+from scripts.replay import FrameReplayBuffer
+from train_dqn import parse_args
 
 
 class FixedQNetwork(nn.Module):
@@ -133,7 +135,7 @@ class DoubleDQNTests(unittest.TestCase):
 
         self.assertTrue(np.isfinite(loss))
 
-    @patch("train_dqn.save_checkpoint")
+    @patch("scripts.checkpoints.save_checkpoint")
     def test_five_million_step_archive_does_not_replace_latest_schedule(
         self, save_checkpoint_mock
     ) -> None:
@@ -142,7 +144,7 @@ class DoubleDQNTests(unittest.TestCase):
         optimizer = torch.optim.Adam(online.parameters())
         with tempfile.TemporaryDirectory() as temp_dir:
             output_dir = Path(temp_dir)
-            _save_periodic_checkpoints(
+            save_periodic_checkpoints(
                 output_dir,
                 online,
                 target,
@@ -158,7 +160,7 @@ class DoubleDQNTests(unittest.TestCase):
 
         save_checkpoint_mock.reset_mock()
         with tempfile.TemporaryDirectory() as temp_dir:
-            _save_periodic_checkpoints(
+            save_periodic_checkpoints(
                 Path(temp_dir),
                 online,
                 target,
@@ -179,8 +181,8 @@ class DoubleDQNTests(unittest.TestCase):
         target = FixedQNetwork([10.0, 20.0, 30.0])
         next_states = torch.zeros((2, 1))
 
-        standard_values = _bootstrap_q_values(online, target, next_states, False)
-        double_values = _bootstrap_q_values(online, target, next_states, True)
+        standard_values = bootstrap_q_values(online, target, next_states, False)
+        double_values = bootstrap_q_values(online, target, next_states, True)
 
         torch.testing.assert_close(standard_values, torch.tensor([30.0, 30.0]))
         torch.testing.assert_close(double_values, torch.tensor([10.0, 10.0]))
@@ -195,13 +197,13 @@ class DoubleDQNTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "best.pt"
-            improved, best_return = _update_best_checkpoint(
+            improved, best_return = update_best_checkpoint(
                 path, online, target, optimizer, 100, 2, "double-dqn", results, 123
             )
             self.assertTrue(improved)
             self.assertEqual(best_return, 150.0)
 
-            improved, best_return = _update_best_checkpoint(
+            improved, best_return = update_best_checkpoint(
                 path,
                 online,
                 target,

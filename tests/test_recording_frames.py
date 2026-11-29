@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from train_dqn import make_env
+from scripts.environment import make_env
 
 
 class RecordingFrameTests(unittest.TestCase):

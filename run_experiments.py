@@ -1,0 +1,95 @@
+"""Run the seven experiment configurations with a common budget."""
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+EXPERIMENTS = {
+    "Exp-1": ["--algorithm", "dqn"],
+    "Exp-2": ["--algorithm", "double-dqn"],
+    "Exp-3": ["--algorithm", "dueling-dqn"],
+    "Exp-4": ["--algorithm", "d3qn"],
+    "Abl-1b": ["--algorithm", "d3qn", "--replay-sampling", "prioritized"],
+    "Abl-1c": ["--algorithm", "d3qn", "--replay-sampling", "prioritized", "--no-is"],
+    "Abl-2a": ["--algorithm", "d3qn", "--no-max-pool"],
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=Path("runs/experiments"))
+    parser.add_argument("--experiments", nargs="+", choices=EXPERIMENTS, default=list(EXPERIMENTS))
+    parser.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
+    parser.add_argument("--total-steps", type=int, default=2_500_000)
+    parser.add_argument("--eval-interval", type=int, default=62_500)
+    parser.add_argument("--eval-episodes", type=int, default=10)
+    parser.add_argument("--replay-capacity", type=int, default=250_000)
+    parser.add_argument("--learning-starts", type=int, default=25_000)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--num-envs", type=int, default=8)
+    parser.add_argument("--held-out-count", type=int, default=1000)
+    parser.add_argument("--held-out-horizon", type=int, default=1000)
+    parser.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    args = parser.parse_args()
+    for experiment in args.experiments:
+        for seed in args.seeds:
+            output = args.output_dir / experiment / f"seed_{seed}"
+            resume_path = output / "latest.pt"
+            config_path = output / "config.json"
+            if config_path.exists():
+                config = json.loads(config_path.read_text(encoding="utf-8"))
+                expected_algorithm = EXPERIMENTS[experiment][1]
+                expected_config = {
+                    "algorithm": expected_algorithm,
+                    "seed": seed,
+                    "total_steps": args.total_steps,
+                    "num_envs": args.num_envs,
+                    "replay_capacity": args.replay_capacity,
+                    "learning_starts": args.learning_starts,
+                    "batch_size": args.batch_size,
+                    "eval_interval": args.eval_interval,
+                    "eval_episodes": args.eval_episodes,
+                    "held_out_count": args.held_out_count,
+                    "held_out_horizon": args.held_out_horizon,
+                    "replay_sampling": "prioritized" if "--replay-sampling" in EXPERIMENTS[experiment] else "uniform",
+                    "no_is": "--no-is" in EXPERIMENTS[experiment],
+                    "no_max_pool": "--no-max-pool" in EXPERIMENTS[experiment],
+                }
+                mismatched = [
+                    key for key, value in expected_config.items()
+                    if config.get(key) != value
+                ]
+                if mismatched:
+                    raise SystemExit(f"Existing run configuration does not match {experiment}, seed {seed}: {output}")
+                if resume_path.exists():
+                    import torch
+
+                    checkpoint = torch.load(resume_path, map_location="cpu", weights_only=False)
+                    if int(checkpoint["step"]) >= args.total_steps:
+                        print("Already complete", experiment, "seed", seed, flush=True)
+                        continue
+                else:
+                    raise SystemExit(f"No checkpoint found for incomplete run: {output}")
+            elif output.exists() and any(output.iterdir()):
+                raise SystemExit(f"Output contains files without run metadata: {output}")
+            command = [sys.executable, "train_dqn.py", *EXPERIMENTS[experiment],
+                       "--seed", str(seed), "--output-dir", str(output),
+                       "--total-steps", str(args.total_steps),
+                       "--eval-interval", str(args.eval_interval),
+                       "--eval-episodes", str(args.eval_episodes),
+                       "--replay-capacity", str(args.replay_capacity),
+                       "--learning-starts", str(args.learning_starts),
+                       "--batch-size", str(args.batch_size), "--device", args.device,
+                       "--num-envs", str(args.num_envs),
+                       "--held-out-count", str(args.held_out_count), "--held-out-horizon", str(args.held_out_horizon),
+                       "--train-frequency", "1", "--epsilon-anneal-steps", "500000",
+                       "--priority-beta-anneal-steps", str(args.total_steps), "--priority-epsilon", "0.01"]
+            if config_path.exists():
+                command.extend(["--resume", str(resume_path)])
+            print("Running", experiment, "seed", seed, flush=True)
+            subprocess.run(command, check=True)
+
+
+if __name__ == "__main__":
+    main()
