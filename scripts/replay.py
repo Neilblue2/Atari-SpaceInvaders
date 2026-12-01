@@ -75,6 +75,7 @@ class FrameReplayBuffer:
         self.frame_env_ids = np.full(self.frame_capacity, -1, dtype=np.int32)
         self.episode_starts = np.zeros(self.frame_capacity, dtype=np.bool_)
         self.transition_frame_ids = np.empty(capacity, dtype=np.int64)
+        self.transition_next_frame_ids = np.empty(capacity, dtype=np.int64)
         self.transition_env_ids = np.empty(capacity, dtype=np.int32)
         self.actions = np.empty(capacity, dtype=np.int64)
         self.rewards = np.empty(capacity, dtype=np.float32)
@@ -199,6 +200,7 @@ class FrameReplayBuffer:
             self.current_frame_id += 1
             slot = self.position
             self.transition_frame_ids[slot] = state_frame_id
+            self.transition_next_frame_ids[slot] = next_frame_id
             self.transition_env_ids[slot] = env_id
             self.actions[slot] = actions[row]
             self.rewards[slot] = rewards[row]
@@ -257,11 +259,14 @@ class FrameReplayBuffer:
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         batch_size = len(slots)
         state_ids = self.transition_frame_ids[slots]
+        next_state_ids = self.transition_next_frame_ids[slots]
         states = np.empty((batch_size, *OBSERVATION_SHAPE), dtype=np.uint8)
         next_states = np.empty_like(states)
-        for row, frame_id in enumerate(state_ids):
-            states[row] = self._stack(int(frame_id))
-            next_states[row] = self._stack(int(frame_id) + 1)
+        for row, (state_id, next_state_id) in enumerate(
+            zip(state_ids, next_state_ids)
+        ):
+            states[row] = self._stack(int(state_id))
+            next_states[row] = self._stack(int(next_state_id))
         return (
             states,
             self.actions[slots],

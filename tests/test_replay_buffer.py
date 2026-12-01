@@ -10,6 +10,24 @@ def observation(value: int) -> np.ndarray:
 
 
 class FrameReplayBufferTests(unittest.TestCase):
+    def test_vectorized_transitions_use_their_own_next_observation(self) -> None:
+        replay = FrameReplayBuffer(capacity=8, seed=0, num_envs=2)
+        replay.start(observation(10), env_id=0)
+        replay.start(observation(100), env_id=1)
+
+        replay.add_batch(
+            np.asarray([0, 1]),
+            np.asarray([0.0, 0.0]),
+            np.asarray([False, False]),
+            np.stack([observation(20), observation(110)]),
+        )
+
+        states, _, _, next_states, _ = replay._build_batch(
+            np.asarray([0, 1])
+        )
+        np.testing.assert_array_equal(states[:, -1, 0, 0], [10, 100])
+        np.testing.assert_array_equal(next_states[:, -1, 0, 0], [20, 110])
+
     def test_vectorized_lanes_keep_independent_frame_stacks(self) -> None:
         replay = FrameReplayBuffer(capacity=16, seed=0, num_envs=2)
         replay.start(observation(10), env_id=0)
