@@ -45,6 +45,14 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--algorithm", choices=("dqn", "double-dqn", "dueling-dqn", "d3qn"), default="dqn")
     parser.add_argument("--no-max-pool", action="store_true")
+    parser.add_argument(
+        "--no-episodic-life",
+        action="store_true",
+        help=(
+            "Train on full episodes instead of ending the episode on life loss "
+            "(EpisodicLife). Evaluation always uses full episodes regardless."
+        ),
+    )
     parser.add_argument("--no-is", action="store_true")
     parser.add_argument("--held-out-count", type=int, default=0)
     parser.add_argument("--held-out-horizon", type=int, default=1000)
@@ -491,7 +499,11 @@ def main() -> None:
     held_out = HeldOutStates(args.held_out_count, 202600, not args.no_max_pool) if args.held_out_count else None
     env = AsyncVectorEnv(
         [
-            make_env_thunk(args.seed + index, max_pool=not args.no_max_pool)
+            make_env_thunk(
+                args.seed + index,
+                max_pool=not args.no_max_pool,
+                training=not args.no_episodic_life,
+            )
             for index in range(args.num_envs)
         ],
         autoreset_mode=AutoresetMode.SAME_STEP,

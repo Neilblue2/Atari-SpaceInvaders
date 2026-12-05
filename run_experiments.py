@@ -10,9 +10,12 @@ EXPERIMENTS = {
     "Exp-2": ["--algorithm", "double-dqn"],
     "Exp-3": ["--algorithm", "dueling-dqn"],
     "Exp-4": ["--algorithm", "d3qn"],
-    "Abl-1b": ["--algorithm", "d3qn", "--replay-sampling", "prioritized"],
-    "Abl-1c": ["--algorithm", "d3qn", "--replay-sampling", "prioritized", "--no-is"],
-    "Abl-2a": ["--algorithm", "d3qn", "--no-max-pool"],
+    # Ablations use Dueling (Exp-3) as the base. Abl-1a (uniform control) is
+    # Exp-3 itself, so it is not listed separately.
+    "Abl-1b": ["--algorithm", "dueling-dqn", "--replay-sampling", "prioritized"],
+    "Abl-1c": ["--algorithm", "dueling-dqn", "--replay-sampling", "prioritized", "--no-is"],
+    "Abl-2a": ["--algorithm", "dueling-dqn", "--no-max-pool"],
+    "Abl-3a": ["--algorithm", "dueling-dqn", "--no-episodic-life"],
 }
 
 
@@ -44,6 +47,7 @@ def _run_one(
             "replay_sampling": "prioritized" if "--replay-sampling" in EXPERIMENTS[experiment] else "uniform",
             "no_is": "--no-is" in EXPERIMENTS[experiment],
             "no_max_pool": "--no-max-pool" in EXPERIMENTS[experiment],
+            "no_episodic_life": "--no-episodic-life" in EXPERIMENTS[experiment],
         }
         mismatched = [
             key for key, value in expected_config.items()

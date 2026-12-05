@@ -97,5 +97,6 @@ def make_env(
 def make_env_thunk(
     seed: int,
     max_pool: bool = True,
+    training: bool = True,
 ) -> Callable[[], gym.Env]:
-    return partial(make_env, seed=seed, training=True, max_pool=max_pool)
+    return partial(make_env, seed=seed, training=training, max_pool=max_pool)
