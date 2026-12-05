@@ -115,6 +115,7 @@ def append_evaluation_results(
     path: Path,
     step: int,
     results: list[EvaluationResult],
+    epsilon: float = 0.05,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     ensure_metrics_schema(path)
@@ -132,7 +133,7 @@ def append_evaluation_results(
                     "return": result.score,
                     "length": result.length,
                     "max_wave": result.max_wave,
-                    "epsilon": 0.0,
+                    "epsilon": epsilon,
                     "fps": "",
                 }
             )

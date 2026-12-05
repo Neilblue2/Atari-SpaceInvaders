@@ -48,6 +48,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-is", action="store_true")
     parser.add_argument("--held-out-count", type=int, default=0)
     parser.add_argument("--held-out-horizon", type=int, default=1000)
+    parser.add_argument(
+        "--q-bias-interval",
+        type=int,
+        default=1_000_000,
+        help=(
+            "Measure held-out Q-bias every N agent steps at evaluation points; "
+            "0 disables the diagnostic. The measurement is pure diagnostics and "
+            "does not affect training."
+        ),
+    )
     parser.add_argument("--total-steps", type=int, default=1_000_000)
     parser.add_argument("--num-envs", type=int, default=1)
     parser.add_argument("--replay-capacity", type=int, default=100_000)
@@ -81,6 +91,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.held_out_count < 0 or args.held_out_horizon <= 0:
         parser.error("Invalid held-out count or horizon.")
+    if args.q_bias_interval < 0:
+        parser.error("--q-bias-interval must be non-negative (0 disables it).")
     if args.total_steps <= 0 or args.batch_size <= 0 or args.num_envs <= 0:
         parser.error("--total-steps and --batch-size must be positive.")
     if args.total_steps % args.num_envs:
@@ -384,7 +396,16 @@ def _run_training(
                     episodes=args.eval_episodes,
                     max_pool=not args.no_max_pool,
                 )
-                q_bias = held_out.measure(online, device, 202601, args.held_out_horizon) if held_out else None
+                measure_q_bias = (
+                    held_out is not None
+                    and args.q_bias_interval > 0
+                    and global_step % args.q_bias_interval == 0
+                )
+                q_bias = (
+                    held_out.measure(online, device, 202601, args.held_out_horizon)
+                    if measure_q_bias
+                    else None
+                )
                 with (args.output_dir / "eval_metrics.jsonl").open("a", encoding="utf-8") as log:
                     record = {"env_frames": global_step * 4, "agent_steps": global_step,
                               "elapsed_seconds": time.time() - start_time,

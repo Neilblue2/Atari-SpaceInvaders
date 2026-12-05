@@ -20,20 +20,33 @@ class QNetwork(nn.Module):
             nn.Flatten(),
         )
         self.dueling = dueling
-        self.value = nn.Sequential(
-            nn.Linear(64 * 7 * 7, 512),
-            nn.ReLU(),
-            nn.Linear(512, 1 if dueling else action_count),
-        )
         if dueling:
-            self.advantage = nn.Sequential(
-                nn.Linear(64 * 7 * 7, 512), nn.ReLU(), nn.Linear(512, action_count)
+            # Shared FC trunk followed by separate value / advantage heads,
+            # matching the documented architecture. Zero-initialising the
+            # advantage output keeps Q = V at the start of training and is the
+            # standard stabiliser for dueling DQN.
+            self.trunk = nn.Sequential(
+                nn.Linear(64 * 7 * 7, 512),
+                nn.ReLU(),
+            )
+            self.value = nn.Linear(512, 1)
+            self.advantage = nn.Linear(512, action_count)
+            nn.init.zeros_(self.advantage.weight)
+            nn.init.zeros_(self.advantage.bias)
+        else:
+            # Keep the single-stream parameter layout unchanged so existing
+            # DQN / Double-DQN checkpoints load without remapping.
+            self.value = nn.Sequential(
+                nn.Linear(64 * 7 * 7, 512),
+                nn.ReLU(),
+                nn.Linear(512, action_count),
             )
 
     def forward(self, observations: torch.Tensor) -> torch.Tensor:
         features = self.features(observations)
-        value = self.value(features)
         if self.dueling:
-            advantage = self.advantage(features)
+            hidden = self.trunk(features)
+            value = self.value(hidden)
+            advantage = self.advantage(hidden)
             return value + advantage - advantage.mean(dim=1, keepdim=True)
-        return value
+        return self.value(features)
