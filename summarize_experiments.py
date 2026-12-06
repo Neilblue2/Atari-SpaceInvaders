@@ -1,6 +1,7 @@
 """Summarize per-seed evaluation logs produced by run_experiments.py."""
 import argparse
 import json
+import sys
 from pathlib import Path
 import numpy as np
 from rliable import metrics
@@ -72,9 +73,12 @@ def main():
         if len(set(tuple(items) for items in action_meanings_by_experiment.values())) > 1:
             raise ValueError("Action meanings differ across experiment configurations.")
         if len(seeds) != 3:
-            raise ValueError(
-                f"{experiment.name} has {len(seeds)} complete seeds, expected 3"
+            print(
+                f"Skipping {experiment.name}: {len(seeds)} complete seed(s), "
+                "need 3 (partial screening runs are evaluated separately).",
+                file=sys.stderr,
             )
+            continue
         values = np.array(seeds, dtype=float)
         scores[experiment.name] = values
         seed_ids[experiment.name] = run_seed_ids
@@ -111,7 +115,8 @@ def main():
             "commits": commits}
     comparisons = {}
     pairs = {"double": ("Exp-2", "Exp-1"), "dueling": ("Exp-3", "Exp-1"),
-             "per": ("Abl-1b", "Exp-4"), "is": ("Abl-1b", "Abl-1c"), "max_pool": ("Abl-2a", "Exp-4")}
+             "per": ("Abl-1b", "Exp-3"), "is": ("Abl-1b", "Abl-1c"),
+             "max_pool": ("Abl-2a", "Exp-3"), "no_episodic_life": ("Abl-3a", "Exp-3")}
     rng = np.random.default_rng(202600)
     def bootstrap_effect(terms):
         estimate = sum(weight * metrics.aggregate_iqm(scores[name]) for name, weight in terms)
@@ -141,7 +146,7 @@ def main():
     import matplotlib.pyplot as plt
     for filename, names, field in [
         ("learning_curves.png", ["Exp-1", "Exp-2", "Exp-3", "Exp-4"], "score"),
-        ("ablation_curves.png", ["Exp-4", "Abl-1b", "Abl-1c", "Abl-2a"], "score"),
+        ("ablation_curves.png", ["Exp-3", "Abl-1b", "Abl-1c", "Abl-2a", "Abl-3a"], "score"),
         ("q_bias_curves.png", ["Exp-1", "Exp-2", "Exp-3", "Exp-4"], "q_bias")]:
         fig, ax = plt.subplots()
         for name in names:
