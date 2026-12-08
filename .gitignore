@@ -23,6 +23,7 @@ ENV/
 *.ckpt
 *.mp4
 *.avi
+*.out
 events.out.tfevents.*
 
 # Build and test outputs
