@@ -7,7 +7,7 @@
 | 约束维度 | 锁定设定 | 工程与统计说明 |
 | ----- | ----- | ----- | 
 | **硬件配置** | 单卡 GPU $\ge 6\text{ GB}$ 显存；内存 $\ge 16\text{ GB}$（推荐 32 GB） | 显存占用约 $1.5\text{ GB}$；启用 8 路 `AsyncVectorEnv` 并行采样；Replay Buffer 存 `uint8` 单帧，`500k` 容量的图像数据约占 $3.5\text{ GB}$ RAM。 |
-| **训练预算** | **全组统一 40 M `env frames`**（$= 10\text{ M}$ `agent steps`） | 预热结束后每个 agent step 进行一次梯度更新，约 997.5 万次；单次和全量 21 次训练耗时以实测为准。 |
+| **训练预算** | **全组统一 40 M `env frames`**（$= 10\text{ M}$ `agent steps`） | 预热结束后每个 agent step 进行一次梯度更新，约 997.5 万次；单次和全量 18 次训练耗时以实测为准。 |
 | **计量口径** | 全文统一以 `env frames` 计量 | `1 agent step = 4 env frames`，预热后每步约 1 次梯度更新；训练用 episodic life（失命即 `done`），评估用完整 3 条命回合。 |
 | **统计标准** | 每组固定 **3 个随机种子** `{0, 1, 2}`，报告 **IQM + 95% Bootstrap CI** | 显著性定义为 **95% CI 不跨 0** 或 **$P(X > Y) \ge 0.95$**；若差异不显著，如实报告效应量与置信区间。 |
 
@@ -19,9 +19,8 @@
 | ----- | ----- | ----- | ----- | ----- | 
 | **RQ1** | Double 更新能否抑制 Q 值过估计并改善得分？ | 固定 held-out 集上 Double 的 $Q_{\text{bias}}$ 显著小于 Vanilla，且 IQM 得分正向提升 | `Exp-1` vs `Exp-2` | $Q_{\text{bias}}$、IQM raw score | 
 | **RQ2** | Dueling 结构能否提升样本效率与得分？ | 双流价值+优势分解在 40M 预算下优于单流网络 | `Exp-1` vs `Exp-3` | Steps-to-Threshold、IQM |
-| **RQ3** | Double 与 Dueling 是否存在协同效应？ | $2 \times 2$ 交互项 $\Delta_{\text{int}} = (\text{Exp-4} - \text{Exp-3}) - (\text{Exp-2} - \text{Exp-1})$ 显著大于 0 | `Exp-1~4` 全因子 | 交互项 $\Delta_{\text{int}}$ + 95% CI | 
 | **RQ4** | PER 的收益来自非均匀采样还是 IS 偏差修正？ | 完整 PER（$\alpha=0.6, \beta$ 退火）优于关闭 IS 修正（$\alpha=0.6, \beta=0$）与均匀采样 | `Abl-1a / 1b / 1c` | IQM、后期学习曲线斜率 | 
-| **RQ5** | 帧最大池化（Max-Pooling）对 *Space Invaders* 是否关键？ | 关闭 Max-Pooling（丢弃奇数帧闪烁子弹）导致得分显著下降 | `Abl-2a` vs `Exp-4` | IQM 差值 + 95% CI | 
+| **RQ5** | 帧最大池化（Max-Pooling）对 *Space Invaders* 是否关键？ | 关闭 Max-Pooling（丢弃奇数帧闪烁子弹）导致得分显著下降 | `Abl-2a` vs `Exp-3` | IQM 差值 + 95% CI | 
 
 ---
 
@@ -48,21 +47,20 @@
 
 ---
 
-## 四、 精简实验矩阵与算力安排（共 7 组，21 次训练）
+## 四、 精简实验矩阵与算力安排（共 6 组，18 次训练）
 
-所有实验均运行 **40M `env frames` × 3 seeds `{0, 1, 2}`**，预先指定 `Exp-4 (D3QN)` 为消融实验标准基座：
+所有实验均运行 **40M `env frames` × 3 seeds `{0, 1, 2}`**，预先指定 `Exp-3 (Dueling DQN)` 为消融实验标准基座：
 
 | 实验编号 | 模型 / 变体名称 | 网络头 | 目标算子 | 经验回放与预处理设定 | 验证目标 | 
 | ----- | ----- | ----- | ----- | ----- | ----- | 
 | **Exp-1** | **Vanilla DQN（基线）** | 单流 | Max | Uniform + Max-Pooling 开 | 建立基线与过估计参照 | 
 | **Exp-2** | **Double DQN** | 单流 | Double | Uniform + Max-Pooling 开 | 验证 Double 抑偏效果（RQ1） | 
-| **Exp-3** | **Dueling DQN** | 双流 | Max | Uniform + Max-Pooling 开 | 验证 Dueling 结构增益（RQ2） | 
-| **Exp-4** | **D3QN（组合基座）** | 双流 | Double | Uniform + Max-Pooling 开 | 验证协同交互项 $\Delta_{\text{int}}$（RQ3） | 
-| **Abl-1b** | **D3QN + PER** | 双流 | Double | Proportional PER（$\alpha=0.6, \beta: 0.4\to 1.0$） | 验证标准 PER 净增益（RQ4） | 
-| **Abl-1c** | **D3QN + PER (w/o IS)** | 双流 | Double | 有偏 PER（$\alpha=0.6, \beta=0$，关闭 IS 权重） | 验证 IS 偏差修正必要性（RQ4） | 
-| **Abl-2a** | **D3QN (w/o MaxPool)** | 双流 | Double | Uniform + **关闭 Max-Pooling**（仅取跳帧最后 1 帧） | 验证子弹闪烁感知丢失影响（RQ5） | 
+| **Exp-3** | **Dueling DQN（消融基座）** | 双流 | Max | Uniform + Max-Pooling 开 | 验证 Dueling 结构增益（RQ2） | 
+| **Abl-1b** | **Dueling DQN + PER** | 双流 | Max | Proportional PER（$\alpha=0.6, \beta: 0.4\to 1.0$） | 验证标准 PER 净增益（RQ4） | 
+| **Abl-1c** | **Dueling DQN + PER (w/o IS)** | 双流 | Max | 有偏 PER（$\alpha=0.6, \beta=0$，关闭 IS 权重） | 验证 IS 偏差修正必要性（RQ4） | 
+| **Abl-2a** | **Dueling DQN (w/o MaxPool)** | 双流 | Max | Uniform + **关闭 Max-Pooling**（仅取跳帧最后 1 帧） | 验证子弹闪烁感知丢失影响（RQ5） | 
 
-> 注：`Abl-1a`（D3QN 均匀采样对照）直接复用 `Exp-4` 结果（通过配置切 $\alpha=0$ 实现，无需重复训练）。
+> 注：`Abl-1a`（Dueling DQN 均匀采样对照）直接复用 `Exp-3` 结果（通过配置切 $\alpha=0$ 实现，无需重复训练）。
 
 ---
 
@@ -86,8 +84,8 @@
 
 1. **第 1 步（冒烟自检与基准）**：运行 100 回合随机策略测得 `Random` 基准分；运行 `Exp-1` 1 seed / `1M` frames 冒烟测试，核验单次跳帧、帧栈清空与吞吐 FPS。
 
-2. **第 2 步（架构演进 `Exp-1 ~ Exp-4`）**：运行 4 组架构对比实验（各 3 seeds，40M frames），生成图 1（学习曲线）与图 3（$Q_{\text{bias}}$ 曲线）。
+2. **第 2 步（架构演进 `Exp-1 ~ Exp-3`）**：运行 3 组架构对比实验（各 3 seeds，40M frames），生成图 1（学习曲线）与图 3（$Q_{\text{bias}}$ 曲线）。
 
-3. **第 3 步（核心消融 `Abl-1b, 1c, 2a`）**：基于 D3QN 运行 3 组消融实验（各 3 seeds，40M frames），生成图 2（消融曲线）。
+3. **第 3 步（核心消融 `Abl-1b, 1c, 2a`）**：基于 Dueling DQN 运行 3 组消融实验（各 3 seeds，40M frames），生成图 2（消融曲线）。
 
-4. **第 4 步（统计汇总与报告撰写）**：运行 `rliable` 统计脚本计算 IQM 与交互项置信区间，录制 `Exp-1` 与最优模型的对比对战 GIF，完成结题分析报告。
+4. **第 4 步（统计汇总与报告撰写）**：运行 `rliable` 统计脚本计算 IQM 置信区间，录制 `Exp-1` 与最优模型的对比对战 GIF，完成结题分析报告。

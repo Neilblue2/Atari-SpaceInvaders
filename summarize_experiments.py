@@ -116,7 +116,17 @@ def main():
     comparisons = {}
     pairs = {"double": ("Exp-2", "Exp-1"), "dueling": ("Exp-3", "Exp-1"),
              "per": ("Abl-1b", "Exp-3"), "is": ("Abl-1b", "Abl-1c"),
-             "max_pool": ("Abl-2a", "Exp-3"), "no_episodic_life": ("Abl-3a", "Exp-3")}
+             "max_pool": ("Abl-2a", "Exp-3"), "no_episodic_life": ("Abl-3a", "Exp-3"),
+             "n_step": ("Abl-4", "Abl-5a"),
+             "reward_magnitude": ("Abl-5a", "Exp-1"),
+             "reward_shaping": ("Abl-5b", "Exp-1"),
+             "reward_both": ("Abl-5c", "Exp-1"),
+             "shaping_on_magnitude": ("Abl-5c", "Abl-5a"),
+             "shaping_weight_magnitude": ("Abl-5d", "Abl-5c"),
+             "shaping_weight_sign": ("Abl-5e", "Abl-5b"),
+             "shaping_low_magnitude": ("Abl-5d", "Abl-5a"),
+             "survival_bonus": ("Abl-5f", "Abl-5a"),
+             "wave_clear": ("Abl-5g", "Abl-5a")}
     rng = np.random.default_rng(202600)
     def bootstrap_effect(terms):
         estimate = sum(weight * metrics.aggregate_iqm(scores[name]) for name, weight in terms)
@@ -138,16 +148,13 @@ def main():
             difference, ci = bootstrap_effect([(a, 1), (b, -1)])
             comparisons[name] = {"iqm_difference": difference, "ci": ci,
                                  "probability_of_improvement": float(metrics.probability_of_improvement(scores[a], scores[b]))}
-    interaction = [("Exp-4", 1), ("Exp-3", -1), ("Exp-2", -1), ("Exp-1", 1)]
-    if all(name in scores for name, _ in interaction):
-        difference, ci = bootstrap_effect(interaction)
-        comparisons["interaction"] = {"iqm_difference": difference, "ci": ci}
 
     import matplotlib.pyplot as plt
     for filename, names, field in [
-        ("learning_curves.png", ["Exp-1", "Exp-2", "Exp-3", "Exp-4"], "score"),
+        ("learning_curves.png", ["Exp-1", "Exp-2", "Exp-3"], "score"),
         ("ablation_curves.png", ["Exp-3", "Abl-1b", "Abl-1c", "Abl-2a", "Abl-3a"], "score"),
-        ("q_bias_curves.png", ["Exp-1", "Exp-2", "Exp-3", "Exp-4"], "q_bias")]:
+        ("reward_curves.png", ["Exp-1", "Abl-4", "Abl-5a", "Abl-5b", "Abl-5c", "Abl-5d", "Abl-5e", "Abl-5f", "Abl-5g"], "score"),
+        ("q_bias_curves.png", ["Exp-1", "Exp-2", "Exp-3"], "q_bias")]:
         fig, ax = plt.subplots()
         for name in names:
             if name not in curves:

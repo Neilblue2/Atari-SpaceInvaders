@@ -1,6 +1,6 @@
 # Atari Space Invaders 强化学习实验
 
-本项目使用 Gymnasium、ALE 和 PyTorch 训练 Space Invaders 智能体，提供 DQN、Double DQN、Dueling DQN、D3QN 以及优先经验回放和最大池化消融实验。实验设计和指标定义分别见 [实验方案](docs/dqn_atari_space_invaders.md) 和 [实验记录表](docs/code_artifact%20.md)。
+本项目使用 Gymnasium、ALE 和 PyTorch 训练 Space Invaders 智能体，提供 DQN、Double DQN、Dueling DQN 以及优先经验回放和最大池化消融实验。实验设计和指标定义分别见 [实验方案](docs/dqn_atari_space_invaders.md) 和 [实验记录表](docs/code_artifact%20.md)。
 
 ## 项目结构
 
@@ -43,19 +43,18 @@ python run_experiments.py --device cuda
 python summarize_experiments.py runs/experiments
 ```
 
-随机策略结果保存在 `runs/experiments/random.json`。批量运行器默认依次运行以下七组，每组使用种子 `0、1、2`。
+随机策略结果保存在 `runs/experiments/random.json`。批量运行器默认依次运行以下六组，每组使用种子 `0、1、2`。
 
 | 实验组 | 配置 |
 | --- | --- |
 | Exp-1 | Vanilla DQN，均匀回放 |
 | Exp-2 | Double DQN，均匀回放 |
 | Exp-3 | Dueling DQN，均匀回放 |
-| Exp-4 | Double + Dueling DQN，均匀回放 |
-| Abl-1b | Exp-4 加优先经验回放和重要性采样修正 |
-| Abl-1c | Exp-4 加优先经验回放，关闭重要性采样修正 |
-| Abl-2a | Exp-4 关闭帧最大池化 |
+| Abl-1b | Exp-3 加优先经验回放和重要性采样修正 |
+| Abl-1c | Exp-3 加优先经验回放，关闭重要性采样修正 |
+| Abl-2a | Exp-3 关闭帧最大池化 |
 
-Exp-4 同时作为优先回放消融的均匀采样对照。每次训练默认运行 1000 万个智能体步，对应约 4000 万环境帧。每次动作重复 4 帧，训练环境有 8 路并行实例，回放容量为 50 万条 transition，预热 2.5 万步，批量大小为 32。每 200000 个智能体步（80 万环境帧）进行一次评估，每次评估 10 个完整回合。向量步长可能使评估点向后取整，最多偏移 7 个智能体步。每次训练约有 50 个评估点。Q-bias 使用 1000 个固定状态计算，较耗时，默认每 100 万个智能体步测量一次（`--q-bias-interval`）。优先回放的 β 从 0.4 线性退火到训练结束时的 1.0。
+Exp-3 同时作为消融实验的均匀采样对照。每次训练默认运行 1000 万个智能体步，对应约 4000 万环境帧。每次动作重复 4 帧，训练环境有 8 路并行实例，回放容量为 50 万条 transition，预热 2.5 万步，批量大小为 32。每 200000 个智能体步（80 万环境帧）进行一次评估，每次评估 10 个完整回合。向量步长可能使评估点向后取整，最多偏移 7 个智能体步。每次训练约有 50 个评估点。Q-bias 使用 1000 个固定状态计算，较耗时，默认每 100 万个智能体步测量一次（`--q-bias-interval`）。优先回放的 β 从 0.4 线性退火到训练结束时的 1.0。
 
 回放缓冲区以 `uint8` 存储单帧并重建帧栈，50 万条容量的图像数据约占 3.5 GB 内存。具体运行时间取决于采样、梯度更新、评估和硬件负载。
 
@@ -87,7 +86,7 @@ python run_experiments.py --output-dir runs/smoke --experiments Exp-1 \
 可以选择实验组、种子、预算和并行环境数。
 
 ```bash
-python run_experiments.py --experiments Exp-1 Exp-4 --seeds 0 1 2 \
+python run_experiments.py --experiments Exp-1 Exp-3 --seeds 0 1 2 \
   --total-steps 10000000 --num-envs 8 --device cuda
 ```
 
@@ -105,7 +104,7 @@ python train_dqn.py --resume runs/spaceinvaders_dqn/latest.pt \
   --eval-only --eval-episodes 5 --device cuda
 ```
 
-单次训练可通过 `--algorithm` 选择 `dqn`、`double-dqn`、`dueling-dqn` 或 `d3qn`，通过 `--replay-sampling prioritized` 启用优先经验回放。`--total-steps` 是目标全局步数，继续训练时设置为大于检查点中已完成的步数。恢复和单独评估其他算法时，传入与检查点一致的 `--algorithm`，并保持评估种子及回合数与已有最佳检查点一致。
+单次训练可通过 `--algorithm` 选择 `dqn`、`double-dqn` 或 `dueling-dqn`，通过 `--replay-sampling prioritized` 启用优先经验回放。`--total-steps` 是目标全局步数，继续训练时设置为大于检查点中已完成的步数。恢复和单独评估其他算法时，传入与检查点一致的 `--algorithm`，并保持评估种子及回合数与已有最佳检查点一致。
 
 ```bash
 python train_dqn.py --algorithm double-dqn --seed 42 --device cuda \
@@ -125,7 +124,7 @@ python train_dqn.py --algorithm double-dqn --seed 42 --device cuda \
 - `eval_metrics.jsonl` 保存每次评估的原始得分、动作统计、耗时、Q-bias 和平均绝对 TD-error。
 - `latest.pt` 保存最近的训练检查点，`best.pt` 保存评估平均得分最高的检查点。
 
-汇总脚本在 `runs/experiments/` 生成 `summary.json`、`report.md`、`learning_curves.png`、`ablation_curves.png` 和 `q_bias_curves.png`。每组需要三个种子，每个种子的最后五个评估点合计 50 个回合。汇总包含 IQM 和 95% bootstrap 区间、得分阈值、组间差异、因子交互、Q-bias、动作分布和行为指标。阈值记录首次连续三个评估点超过 350 或 500 分时的环境帧数。
+汇总脚本在 `runs/experiments/` 生成 `summary.json`、`report.md`、`learning_curves.png`、`ablation_curves.png` 和 `q_bias_curves.png`。每组需要三个种子，每个种子的最后五个评估点合计 50 个回合。汇总包含 IQM 和 95% bootstrap 区间、得分阈值、组间差异、Q-bias、动作分布和行为指标。阈值记录首次连续三个评估点超过 350 或 500 分时的环境帧数。
 
 Q-bias 使用训练前按固定随机种子采集的状态，默认每 100 万个智能体步测量一次。参考回报从固定首动作开始，随后按评估策略累计裁剪奖励，失命或回合结束时停止，达到 `--held-out-horizon` 时使用网络估计补尾。该估计包含蒙特卡洛噪声和截断误差。评估中的 `max_wave` 是根据画面估算的波次。
 

@@ -41,3 +41,7 @@ htmlcov/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+#PPT_material
+ppt_materials/
+*.zip

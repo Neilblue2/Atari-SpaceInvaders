@@ -59,6 +59,7 @@ class FrameReplayBuffer:
         priority_alpha: float = 0.6,
         priority_epsilon: float = 1e-6,
         num_envs: int = 1,
+        n_step: int = 1,
     ) -> None:
         if capacity < 2:
             raise ValueError("Replay capacity must be at least 2.")
@@ -66,9 +67,15 @@ class FrameReplayBuffer:
             raise ValueError("Priority alpha must be finite and non-negative.")
         if num_envs <= 0:
             raise ValueError("Number of replay environments must be positive.")
+        if n_step < 1:
+            raise ValueError("Replay n-step must be at least 1.")
         self.capacity = capacity
         self.num_envs = num_envs
-        self.frame_capacity = capacity + 4 * num_envs
+        self.n_step = n_step
+        # Frames are written immediately but transitions are emitted up to
+        # n_step - 1 steps late, so leave extra room for the delayed state
+        # frames plus the 4-frame stack history.
+        self.frame_capacity = capacity + (4 + n_step) * num_envs
         self.frames = np.empty((self.frame_capacity, 84, 84), dtype=np.uint8)
         self.frame_ids = np.full(self.frame_capacity, -1, dtype=np.int64)
         self.previous_frame_ids = np.full(self.frame_capacity, -1, dtype=np.int64)
@@ -143,6 +150,54 @@ class FrameReplayBuffer:
             -1,
         )
 
+    def append_observation(self, observation: np.ndarray, env_id: int = 0) -> int:
+        """Store the newest frame of an observation and return its frame id.
+
+        This is the frame-writing half of :meth:`add_batch`, split out so that
+        n-step transitions can reference frames that are older than the most
+        recent one.
+        """
+        self._validate_env_id(env_id)
+        state_frame_id = int(self.current_frame_ids[env_id])
+        if state_frame_id < 0:
+            raise RuntimeError("Replay environment has not been started.")
+        frame_id = self.current_frame_id
+        self.current_frame_id += 1
+        self._write_frame(
+            frame_id,
+            self._latest_frame(observation),
+            False,
+            env_id,
+            state_frame_id,
+        )
+        self.current_frame_ids[env_id] = frame_id
+        return frame_id
+
+    def add_transition(
+        self,
+        state_frame_id: int,
+        next_frame_id: int,
+        action: int,
+        reward: float,
+        done: bool,
+        env_id: int = 0,
+    ) -> None:
+        """Write a transition that references already-stored frames."""
+        self._validate_env_id(env_id)
+        slot = self.position
+        self.transition_frame_ids[slot] = state_frame_id
+        self.transition_next_frame_ids[slot] = next_frame_id
+        self.transition_env_ids[slot] = env_id
+        self.actions[slot] = action
+        self.rewards[slot] = reward
+        self.dones[slot] = done
+        if self.sum_tree is not None and self.priorities is not None:
+            self.priorities[slot] = self.max_priority
+            self.sum_tree.update(slot, self.max_priority**self.priority_alpha)
+        self.position = (self.position + 1) % self.capacity
+        self.size = min(self.size + 1, self.capacity)
+        self.inserted += 1
+
     def add(
         self,
         action: int,
@@ -196,29 +251,15 @@ class FrameReplayBuffer:
         for row, env_id_value in enumerate(env_ids):
             env_id = int(env_id_value)
             state_frame_id = int(self.current_frame_ids[env_id])
-            next_frame_id = self.current_frame_id
-            self.current_frame_id += 1
-            slot = self.position
-            self.transition_frame_ids[slot] = state_frame_id
-            self.transition_next_frame_ids[slot] = next_frame_id
-            self.transition_env_ids[slot] = env_id
-            self.actions[slot] = actions[row]
-            self.rewards[slot] = rewards[row]
-            self.dones[slot] = dones[row]
-            self._write_frame(
-                next_frame_id,
-                self._latest_frame(next_observations[row]),
-                False,
-                env_id,
+            next_frame_id = self.append_observation(next_observations[row], env_id)
+            self.add_transition(
                 state_frame_id,
+                next_frame_id,
+                actions[row],
+                rewards[row],
+                dones[row],
+                env_id,
             )
-            self.current_frame_ids[env_id] = next_frame_id
-            if self.sum_tree is not None and self.priorities is not None:
-                self.priorities[slot] = self.max_priority
-                self.sum_tree.update(slot, self.max_priority**self.priority_alpha)
-            self.position = (self.position + 1) % self.capacity
-            self.size = min(self.size + 1, self.capacity)
-            self.inserted += 1
 
     def _get_frame(self, frame_id: int) -> np.ndarray:
         slot = frame_id % self.frame_capacity

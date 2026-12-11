@@ -8,6 +8,7 @@ import json
 import subprocess
 import platform
 import importlib.metadata
+from collections import deque
 from dataclasses import asdict
 import random
 import time
@@ -15,6 +16,9 @@ from pathlib import Path
 
 import numpy as np
 from gymnasium.vector import AsyncVectorEnv, AutoresetMode
+
+
+DISCOUNT = 0.99
 
 
 def _load_runtime() -> None:
@@ -53,6 +57,76 @@ def parse_args() -> argparse.Namespace:
             "(EpisodicLife). Evaluation always uses full episodes regardless."
         ),
     )
+    parser.add_argument(
+        "--n-step",
+        type=int,
+        default=1,
+        help="N-step return length for replay targets (1 = one-step TD).",
+    )
+    parser.add_argument(
+        "--reward-mode",
+        choices=("sign", "magnitude"),
+        default="sign",
+        help=(
+            "Training reward transform: 'sign' clips to {-1,0,+1} (standard DQN), "
+            "'magnitude' divides the raw ALE reward by --reward-scale."
+        ),
+    )
+    parser.add_argument(
+        "--reward-scale",
+        type=float,
+        default=10.0,
+        help="Divisor used by --reward-mode magnitude.",
+    )
+    parser.add_argument(
+        "--reward-clip",
+        type=float,
+        default=None,
+        help=(
+            "Clip the raw ALE reward to this value before applying the reward "
+            "transform (None = no clip)."
+        ),
+    )
+    parser.add_argument(
+        "--shaping",
+        choices=("none", "invaders", "wave"),
+        default="none",
+        help=(
+            "Potential-based reward shaping: 'invaders' uses the number of "
+            "invaders left in the current wave, 'wave' rewards clearing a wave."
+        ),
+    )
+    parser.add_argument(
+        "--shaping-weight",
+        type=float,
+        default=0.5,
+        help="Potential weight for --shaping invaders or wave.",
+    )
+    parser.add_argument(
+        "--survival-bonus",
+        type=float,
+        default=0.0,
+        help=(
+            "Constant reward added on every non-terminal step, giving the "
+            "policy a dense signal to stay alive (0 = disabled)."
+        ),
+    )
+    parser.add_argument(
+        "--optimizer",
+        choices=("adam", "rmsprop"),
+        default="adam",
+        help="Optimizer; rmsprop uses the Nature DQN settings by default.",
+    )
+    parser.add_argument(
+        "--learning-rate",
+        type=float,
+        default=None,
+        help="Override the optimizer default learning rate.",
+    )
+    parser.add_argument("--adam-eps", type=float, default=1.5e-4)
+    parser.add_argument("--rmsprop-alpha", type=float, default=0.95)
+    parser.add_argument("--rmsprop-eps", type=float, default=0.01)
+    parser.add_argument("--rmsprop-momentum", type=float, default=0.95)
     parser.add_argument("--no-is", action="store_true")
     parser.add_argument("--held-out-count", type=int, default=0)
     parser.add_argument("--held-out-horizon", type=int, default=1000)
@@ -101,6 +175,22 @@ def parse_args() -> argparse.Namespace:
         parser.error("Invalid held-out count or horizon.")
     if args.q_bias_interval < 0:
         parser.error("--q-bias-interval must be non-negative (0 disables it).")
+    if args.n_step < 1:
+        parser.error("--n-step must be at least 1.")
+    if args.reward_scale <= 0:
+        parser.error("--reward-scale must be positive.")
+    if args.reward_clip is not None and args.reward_clip <= 0:
+        parser.error("--reward-clip must be positive when set.")
+    if args.survival_bonus < 0:
+        parser.error("--survival-bonus must be non-negative.")
+    if args.shaping_weight < 0:
+        parser.error("--shaping-weight must be non-negative.")
+    if args.learning_rate is not None and args.learning_rate <= 0:
+        parser.error("--learning-rate must be positive.")
+    if args.adam_eps <= 0 or args.rmsprop_eps <= 0:
+        parser.error("Optimizer epsilon values must be positive.")
+    if not 0 <= args.rmsprop_alpha < 1 or not 0 <= args.rmsprop_momentum < 1:
+        parser.error("--rmsprop-alpha and --rmsprop-momentum must be in [0, 1).")
     if args.total_steps <= 0 or args.batch_size <= 0 or args.num_envs <= 0:
         parser.error("--total-steps and --batch-size must be positive.")
     if args.total_steps % args.num_envs:
@@ -254,6 +344,93 @@ def _evaluate_resume_baseline(
     )
 
 
+def _info_values(infos: dict, key: str, count: int) -> np.ndarray:
+    """Read a per-env info field, preferring the final step on autoreset.
+
+    Gymnasium's SAME_STEP vector autoreset returns reset info at the top level
+    on a terminal step and stores the final step's info under ``final_info``.
+    """
+    values = np.zeros(count, dtype=np.float64)
+    if key in infos:
+        values[:] = np.asarray(infos[key], dtype=np.float64)
+    final_info = infos.get("final_info")
+    final_mask = infos.get("_final_info")
+    if (
+        final_info is not None
+        and final_mask is not None
+        and key in final_info
+    ):
+        mask = np.asarray(final_mask, dtype=bool)
+        final_values = np.asarray(final_info[key], dtype=np.float64)
+        values[mask] = final_values[mask]
+    return values
+
+
+def _add_nstep_transitions(
+    replay: FrameReplayBuffer,
+    queues: list[deque],
+    actions: np.ndarray,
+    rewards: np.ndarray,
+    dones: np.ndarray,
+    next_observations: np.ndarray,
+    gamma: float,
+) -> None:
+    """Append one frame per env and emit n-step transitions.
+
+    ``rewards`` must already be the per-step training reward (base transform +
+    shaping); this function only discounts and accumulates it. A sliding window
+    of ``n_step`` steps gives one transition per step. When an episode ends, the
+    remaining partial windows are flushed with ``done=True`` (the bootstrap is
+    masked), so no return crosses an episode boundary.
+    """
+    for env_id, queue in enumerate(queues):
+        state_frame_id = int(replay.current_frame_ids[env_id])
+        next_frame_id = replay.append_observation(
+            np.asarray(next_observations[env_id]), env_id
+        )
+        queue.append(
+            (
+                state_frame_id,
+                int(actions[env_id]),
+                float(rewards[env_id]),
+                bool(dones[env_id]),
+                next_frame_id,
+            )
+        )
+        if dones[env_id]:
+            entries = list(queue)
+            for start in range(len(entries)):
+                discounted = 0.0
+                discount = 1.0
+                for entry in entries[start:]:
+                    discounted += discount * entry[2]
+                    discount *= gamma
+                replay.add_transition(
+                    entries[start][0],
+                    entries[-1][4],
+                    entries[start][1],
+                    discounted,
+                    True,
+                    env_id,
+                )
+            queue.clear()
+        elif len(queue) == replay.n_step:
+            discounted = 0.0
+            discount = 1.0
+            for entry in queue:
+                discounted += discount * entry[2]
+                discount *= gamma
+            oldest = queue.popleft()
+            replay.add_transition(
+                oldest[0],
+                next_frame_id,
+                oldest[1],
+                discounted,
+                False,
+                env_id,
+            )
+
+
 def _run_training(
     args: argparse.Namespace,
     env: AsyncVectorEnv,
@@ -273,6 +450,8 @@ def _run_training(
     observations, _ = env.reset(seed=[args.seed + index for index in range(args.num_envs)])
     for env_id, observation in enumerate(observations):
         replay.start(np.asarray(observation), env_id)
+    gamma = DISCOUNT
+    nstep_queues = [deque() for _ in range(args.num_envs)]
     episode_returns = np.zeros(args.num_envs, dtype=np.float64)
     episode_lengths = np.zeros(args.num_envs, dtype=np.int64)
     episode_count = 0
@@ -309,15 +488,30 @@ def _run_training(
                 device,
                 action_rng,
             )
-            next_observations, rewards, terminated, truncated, _ = env.step(actions)
+            next_observations, rewards, terminated, truncated, infos = env.step(actions)
             dones = np.logical_or(terminated, truncated)
-            replay.add_batch(
-                actions,
-                np.sign(rewards),
-                dones,
-                np.asarray(next_observations),
+            # ``rewards`` already contains the configured base transform and
+            # potential shaping; keep the raw ALE reward for comparable logs.
+            if args.n_step == 1:
+                replay.add_batch(
+                    actions,
+                    rewards,
+                    dones,
+                    np.asarray(next_observations),
+                )
+            else:
+                _add_nstep_transitions(
+                    replay,
+                    nstep_queues,
+                    actions,
+                    rewards,
+                    dones,
+                    next_observations,
+                    gamma,
+                )
+            episode_returns += _info_values(
+                infos, "raw_reward", args.num_envs
             )
-            episode_returns += rewards
             episode_lengths += 1
             global_step += args.num_envs
 
@@ -344,12 +538,13 @@ def _run_training(
                             optimizer,
                             replay,
                             args.batch_size,
-                            gamma=0.99,
+                            gamma=gamma,
                             device=device,
                             double_dqn=args.algorithm in ("double-dqn", "d3qn"),
                             replay_sampling=args.replay_sampling,
                             priority_beta=priority_beta,
                             td_errors_out=td_errors,
+                            n_step=args.n_step,
                         )
                     )
                     if updates % args.target_update_frequency == 0:
@@ -503,6 +698,13 @@ def main() -> None:
                 args.seed + index,
                 max_pool=not args.no_max_pool,
                 training=not args.no_episodic_life,
+                reward_mode=args.reward_mode,
+                reward_scale=args.reward_scale,
+                reward_clip=args.reward_clip,
+                shaping=args.shaping,
+                shaping_weight=args.shaping_weight,
+                survival_bonus=args.survival_bonus,
+                gamma=DISCOUNT,
             )
             for index in range(args.num_envs)
         ],
@@ -514,7 +716,26 @@ def main() -> None:
         target = QNetwork(action_count, dueling=args.algorithm in ("dueling-dqn", "d3qn")).to(device)
         target.load_state_dict(online.state_dict())
         target.eval()
-        optimizer = torch.optim.Adam(online.parameters(), lr=1e-4, eps=1.5e-4)
+        if args.optimizer == "rmsprop":
+            learning_rate = (
+                args.learning_rate if args.learning_rate is not None else 2.5e-4
+            )
+            optimizer = torch.optim.RMSprop(
+                online.parameters(),
+                lr=learning_rate,
+                alpha=args.rmsprop_alpha,
+                eps=args.rmsprop_eps,
+                momentum=args.rmsprop_momentum,
+            )
+        else:
+            learning_rate = (
+                args.learning_rate if args.learning_rate is not None else 1e-4
+            )
+            optimizer = torch.optim.Adam(
+                online.parameters(),
+                lr=learning_rate,
+                eps=args.adam_eps,
+            )
         global_step = 0
         args.output_dir.mkdir(parents=True, exist_ok=True)
         metadata = vars(args).copy()
@@ -610,6 +831,7 @@ def main() -> None:
             priority_alpha=args.priority_alpha,
             priority_epsilon=args.priority_epsilon,
             num_envs=args.num_envs,
+            n_step=args.n_step,
         )
         final_step = _run_training(
             args,

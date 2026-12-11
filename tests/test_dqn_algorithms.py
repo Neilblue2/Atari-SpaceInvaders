@@ -3,6 +3,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import gymnasium as gym
 import numpy as np
 import torch
 from torch import nn
@@ -20,6 +21,10 @@ from scripts.metrics import EvaluationResult
 from scripts.model import QNetwork
 from scripts.replay import FrameReplayBuffer
 from train_dqn import parse_args
+
+
+def observation(value: int) -> np.ndarray:
+    return np.full((4, 84, 84), value, dtype=np.uint8)
 
 
 class FixedQNetwork(nn.Module):
@@ -222,6 +227,203 @@ class DoubleDQNTests(unittest.TestCase):
             checkpoint = torch.load(path, map_location="cpu", weights_only=False)
             self.assertEqual(checkpoint["step"], 100)
             self.assertEqual(checkpoint["evaluation"]["episodes"], 2)
+
+
+class RewardTransformTests(unittest.TestCase):
+    class ConstantRewardEnv(gym.Env):
+        def __init__(self, reward: float, terminated: bool = False) -> None:
+            self.reward = reward
+            self.terminated = terminated
+            self.observation_space = gym.spaces.Box(
+                0, 255, (4, 84, 84), dtype=np.uint8
+            )
+            self.action_space = gym.spaces.Discrete(1)
+
+        def reset(self, **kwargs):
+            return np.zeros((4, 84, 84), dtype=np.uint8), {}
+
+        def step(self, action):
+            return (
+                np.zeros((4, 84, 84), dtype=np.uint8),
+                self.reward,
+                self.terminated,
+                False,
+                {},
+            )
+
+        def close(self):
+            pass
+
+    def _transform(self, reward: float, clip: float | None) -> tuple[float, float]:
+        from scripts.environment import RewardTransform
+
+        env = RewardTransform(
+            self.ConstantRewardEnv(reward),
+            reward_mode="magnitude",
+            reward_scale=10.0,
+            reward_clip=clip,
+        )
+        env.reset()
+        _, train_reward, _, _, info = env.step(0)
+        return train_reward, info["raw_reward"]
+
+    def test_magnitude_clips_before_scaling(self) -> None:
+        train_reward, raw_reward = self._transform(300.0, clip=30.0)
+        self.assertAlmostEqual(train_reward, 3.0)
+        self.assertAlmostEqual(raw_reward, 300.0)
+
+    def test_magnitude_without_clip_keeps_outliers(self) -> None:
+        train_reward, raw_reward = self._transform(300.0, clip=None)
+        self.assertAlmostEqual(train_reward, 30.0)
+        self.assertAlmostEqual(raw_reward, 300.0)
+
+    def _survival_reward(self, terminated: bool) -> float:
+        from scripts.environment import RewardTransform
+
+        env = RewardTransform(
+            self.ConstantRewardEnv(0.0, terminated=terminated),
+            reward_mode="sign",
+            survival_bonus=0.02,
+        )
+        env.reset()
+        _, train_reward, _, _, _ = env.step(0)
+        return train_reward
+
+    def test_survival_bonus_added_on_nonterminal_step(self) -> None:
+        self.assertAlmostEqual(self._survival_reward(terminated=False), 0.02)
+
+    def test_survival_bonus_skipped_on_terminal_step(self) -> None:
+        self.assertAlmostEqual(self._survival_reward(terminated=True), 0.0)
+
+    def test_wave_clear_potential_bonus_only_on_clear(self) -> None:
+        from scripts.environment import WaveClearPotential
+
+        potential = WaveClearPotential(weight=1.0, gamma=0.99)
+        potential.reset(36)
+        # Individual kills do not advance the potential.
+        self.assertAlmostEqual(potential.step(35), 0.0)
+        self.assertAlmostEqual(potential.step(0), 0.0)
+        # Clearing the wave restores the invader count and emits ~weight.
+        self.assertAlmostEqual(potential.step(36), 0.99, places=6)
+        # In the next wave the potential drifts by -(1 - gamma) * phi.
+        self.assertAlmostEqual(potential.step(35), -0.01, places=6)
+
+
+class NStepTests(unittest.TestCase):
+    def test_nstep_returns_discount_and_flush_at_terminal(self) -> None:
+        from collections import deque
+
+        from train_dqn import _add_nstep_transitions
+
+        gamma = 0.99
+        replay = FrameReplayBuffer(capacity=16, seed=0, num_envs=1, n_step=3)
+        replay.start(observation(0))
+        queues = [deque()]
+        actions = np.zeros(1, dtype=np.int64)
+        next_observations = np.zeros((1, 4, 84, 84), dtype=np.uint8)
+
+        def step(value: int, reward: float, done: bool) -> None:
+            next_observations[0] = observation(value)
+            _add_nstep_transitions(
+                replay,
+                queues,
+                actions,
+                np.asarray([reward], dtype=np.float64),
+                np.asarray([done], dtype=np.bool_),
+                next_observations,
+                gamma,
+            )
+
+        step(1, 1.0, False)
+        step(2, 1.0, False)
+        self.assertEqual(replay.size, 0)
+        step(3, 1.0, False)
+        self.assertEqual(replay.size, 1)
+        self.assertAlmostEqual(
+            float(replay.rewards[0]), 1 + gamma + gamma**2, places=4
+        )
+        self.assertEqual(int(replay.transition_frame_ids[0]), 0)
+        self.assertEqual(int(replay.transition_next_frame_ids[0]), 3)
+        self.assertFalse(bool(replay.dones[0]))
+
+        step(4, 1.0, False)
+        self.assertEqual(replay.size, 2)
+        self.assertEqual(int(replay.transition_frame_ids[1]), 1)
+        self.assertEqual(int(replay.transition_next_frame_ids[1]), 4)
+
+        step(5, 2.0, True)
+        # The caller passes already-transformed rewards; n-step accumulation
+        # does not clip them. Windows starting at steps 3, 4 and 5 are flushed
+        # with done=True.
+        self.assertEqual(replay.size, 5)
+        self.assertAlmostEqual(
+            float(replay.rewards[2]),
+            1 + gamma + gamma**2 * 2.0,
+            places=4,
+        )
+        self.assertAlmostEqual(
+            float(replay.rewards[3]), 1 + gamma * 2.0, places=4
+        )
+        self.assertAlmostEqual(float(replay.rewards[4]), 2.0, places=4)
+        for slot in (2, 3, 4):
+            self.assertTrue(bool(replay.dones[slot]))
+            self.assertEqual(int(replay.transition_next_frame_ids[slot]), 5)
+        self.assertEqual(len(queues[0]), 0)
+
+    def test_info_values_prefers_final_info_on_autoreset(self) -> None:
+        from train_dqn import _info_values
+
+        infos = {
+            "raw_reward": np.array([1.0, 7.0]),
+            "final_info": {"raw_reward": np.array([3.0, 0.0])},
+            "_final_info": np.array([True, False]),
+        }
+        values = _info_values(infos, "raw_reward", 2)
+        np.testing.assert_allclose(values, [3.0, 7.0])
+
+    def test_invaders_progress_potential_is_continuous_across_waves(self) -> None:
+        from scripts.environment import InvadersProgressPotential
+
+        potential = InvadersProgressPotential(weight=0.5, gamma=0.99)
+        potential.reset(36)
+        self.assertAlmostEqual(potential.step(36), 0.0)
+        self.assertAlmostEqual(potential.step(35), 0.5 * 0.99, places=6)
+        for invaders_left in range(34, -1, -1):
+            potential.step(invaders_left)
+        # Restoring a full wave must not create a large negative penalty.
+        wave_transition_shaping = potential.step(36)
+        self.assertGreater(wave_transition_shaping, -0.5)
+
+    def test_optimize_bootstraps_with_gamma_to_the_n_step(self) -> None:
+        from scripts.learning import optimize
+
+        gamma = 0.99
+        replay = FrameReplayBuffer(capacity=4, seed=0)
+        obs = observation(0)
+        replay.start(obs)
+        replay.add(0, 0.0, False, obs)
+
+        online = TrainableQNetwork()
+        target = TrainableQNetwork()
+        with torch.no_grad():
+            online.values.fill_(1.0)
+            target.values.fill_(1.0)
+        optimizer = torch.optim.Adam(online.parameters(), lr=1e-3)
+
+        loss = optimize(
+            online,
+            target,
+            optimizer,
+            replay,
+            batch_size=1,
+            gamma=gamma,
+            device=torch.device("cpu"),
+            n_step=3,
+        )
+        expected = torch.nn.functional.smooth_l1_loss(
+            torch.tensor([1.0]), torch.tensor([gamma**3])
+        ).item()
+        self.assertAlmostEqual(loss, expected, places=5)
 
 
 if __name__ == "__main__":

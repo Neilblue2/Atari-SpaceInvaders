@@ -33,26 +33,24 @@
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
 | `Exp-1` | **Vanilla DQN**（基线：单流 + Max + Uniform） | | | | | | |
 | `Exp-2` | **Double DQN**（单流 + Double + Uniform） | | | | | | |
-| `Exp-3` | **Dueling DQN**（双流 $V+A$ + Max + Uniform） | | | | | | |
-| `Exp-4` | **D3QN**（双流 $V+A$ + Double + Uniform，基座） | | | | | | |
-| `Abl-1b` | **D3QN + PER**（$\alpha=0.6, \beta: 0.4 \to 1.0$） | | | | | | |
-| `Abl-1c` | **D3QN + PER w/o IS**（$\alpha=0.6, \beta=0$） | | | | | | |
-| `Abl-2a` | **D3QN w/o Max-Pooling**（仅取跳帧最后 1 帧） | | | | | | |
+| `Exp-3` | **Dueling DQN**（双流 $V+A$ + Max + Uniform，消融基座） | | | | | | |
+| `Abl-1b` | **Dueling DQN + PER**（$\alpha=0.6, \beta: 0.4 \to 1.0$） | | | | | | |
+| `Abl-1c` | **Dueling DQN + PER w/o IS**（$\alpha=0.6, \beta=0$） | | | | | | |
+| `Abl-2a` | **Dueling DQN w/o Max-Pooling**（仅取跳帧最后 1 帧） | | | | | | |
 
-> 注：`Abl-1a`（D3QN 均匀采样对照）直接复用 `Exp-4` 成绩，无需重复训练。
+> 注：`Abl-1a`（Dueling DQN 均匀采样对照）直接复用 `Exp-3` 成绩，无需重复训练。
 
 ---
 
-## 4. 统计检验与因子交互项汇总（由 `rliable` 自动计算）
+## 4. 统计检验与组间效应汇总（由 `rliable` 自动计算）
 
-| 对比 / 因子效应项 | 对应 RQ | 效应量定义 | 绝对差值 / 交互项 (95% Bootstrap CI) | 概率性提升 $P(X > Y)$ | 统计判定（CI 不跨 0 或 $P \ge 0.95$） |
+| 对比 / 效应项 | 对应 RQ | 效应量定义 | 绝对差值 (95% Bootstrap CI) | 概率性提升 $P(X > Y)$ | 统计判定（CI 不跨 0 或 $P \ge 0.95$） |
 | :--- | :--- | :--- | ---: | ---: | :--- |
 | **Double 净效应** | RQ1 | $\text{Exp-2} - \text{Exp-1}$ | | | |
 | **Dueling 净效应** | RQ2 | $\text{Exp-3} - \text{Exp-1}$ | | | |
-| **架构 $2\times 2$ 协同交互项** | RQ3 | $\Delta_{\text{int}} = (\text{Exp-4}-\text{Exp-3}) - (\text{Exp-2}-\text{Exp-1})$ | | | |
-| **PER 完整净增益** | RQ4 | $\text{Abl-1b} - \text{Exp-4}$ | | | |
+| **PER 完整净增益** | RQ4 | $\text{Abl-1b} - \text{Exp-3}$ | | | |
 | **IS 偏差修正净贡献** | RQ4 | $\Delta_{\text{IS}} = \text{Abl-1b} - \text{Abl-1c}$ | | | |
-| **Max-Pooling 缺失损失** | RQ5 | $\text{Abl-2a} - \text{Exp-4}$ | | | |
+| **Max-Pooling 缺失损失** | RQ5 | $\text{Abl-2a} - \text{Exp-3}$ | | | |
 
 ---
 
@@ -64,7 +62,6 @@
 | `Exp-1 (Vanilla)` | | | | | | |
 | `Exp-2 (Double)` | | | | | | |
 | `Exp-3 (Dueling)` | | | | | | |
-| `Exp-4 (D3QN)` | | | | | | |
-| `Abl-1b (D3QN+PER)` | | | | | | |
+| `Abl-1b (Dueling+PER)` | | | | | | |
 | `Abl-1c (w/o IS)` | | | | | | |
 | `Abl-2a (w/o MaxPool)` | | | | | | |

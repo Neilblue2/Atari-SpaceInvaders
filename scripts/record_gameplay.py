@@ -1,4 +1,4 @@
-"""Record one complete greedy-policy Space Invaders game."""
+"""Record one complete Space Invaders game (greedy policy or random)."""
 
 from __future__ import annotations
 
@@ -27,8 +27,13 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
+    parser.add_argument(
+        "--random",
+        action="store_true",
+        help="Record a uniformly random policy instead of a checkpoint.",
+    )
     args = parser.parse_args()
-    if not args.checkpoint.is_file():
+    if not args.random and not args.checkpoint.is_file():
         parser.error(f"Checkpoint does not exist: {args.checkpoint}")
     return args
 
@@ -42,16 +47,25 @@ def main() -> None:
         "cpu" if args.device == "auto" else args.device
     )
 
-    checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=False)
-    network = QNetwork(int(checkpoint["action_count"]), dueling=checkpoint.get("algorithm") in ("dueling-dqn", "d3qn")).to(device)
-    network.load_state_dict(checkpoint["online_state_dict"])
-    network.eval()
-    algorithm = str(checkpoint.get("algorithm", "dqn")).upper()
-    title = f"SPACE INVADERS  |  {algorithm.replace('-', ' ')}"
-    raw_frames: list[np.ndarray] = []
-    config_path = args.checkpoint.parent / "config.json"
     import json
-    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+
+    network = None
+    config_path = None
+    if args.random:
+        title = "SPACE INVADERS  |  RANDOM POLICY"
+    else:
+        checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=False)
+        network = QNetwork(
+            int(checkpoint["action_count"]),
+            dueling=checkpoint.get("algorithm") in ("dueling-dqn", "d3qn"),
+        ).to(device)
+        network.load_state_dict(checkpoint["online_state_dict"])
+        network.eval()
+        algorithm = str(checkpoint.get("algorithm", "dqn")).upper()
+        title = f"SPACE INVADERS  |  {algorithm.replace('-', ' ')}"
+        config_path = args.checkpoint.parent / "config.json"
+    raw_frames: list[np.ndarray] = []
+    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path and config_path.exists() else {}
     env = make_env(
         args.seed,
         render_mode="rgb_array",
@@ -81,16 +95,20 @@ def main() -> None:
     lives = env.unwrapped.ale.lives()
     game_over = False
     time_limit_reached = False
+    action_rng = np.random.default_rng(args.seed)
     try:
         while not game_over:
-            with torch.no_grad():
-                state = (
-                    torch.as_tensor(np.asarray(observation), device=device)
-                    .unsqueeze(0)
-                    .float()
-                    .div_(255.0)
-                )
-                action = int(network(state).argmax(dim=1).item())
+            if network is None:
+                action = int(action_rng.integers(env.action_space.n))
+            else:
+                with torch.no_grad():
+                    state = (
+                        torch.as_tensor(np.asarray(observation), device=device)
+                        .unsqueeze(0)
+                        .float()
+                        .div_(255.0)
+                    )
+                    action = int(network(state).argmax(dim=1).item())
 
             observation, reward, terminated, truncated, _ = env.step(action)
             if not raw_frames:

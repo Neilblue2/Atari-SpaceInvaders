@@ -53,12 +53,177 @@ class EpisodicLife(gym.Wrapper):
         return observation, info
 
 
+# Space Invaders stores the number of invaders left in the current wave here.
+# Verified against ALE 0.12.1: starts at 36 and decrements by one per kill.
+INVADERS_LEFT_RAM = 17
+
+
+class InvadersProgressPotential:
+    """Potential-based shaping on cumulative invader kills.
+
+    ``phi = weight * (wave_size * wave - invaders_left)`` is continuous across
+    wave transitions: when a wave clears, the wave counter advances and the
+    invader count is restored, so the potential does not jump.  ``step`` returns
+    the potential-based shaping term ``gamma * phi' - phi``.
+    """
+
+    def __init__(self, weight: float, gamma: float) -> None:
+        if weight < 0:
+            raise ValueError("Shaping weight must be non-negative.")
+        if not 0 < gamma <= 1:
+            raise ValueError("Shaping gamma must be in (0, 1].")
+        self.weight = weight
+        self.gamma = gamma
+        self.wave = 1
+        self.wave_size = 0
+        self.prev_invaders_left = 0
+        self.phi = 0.0
+
+    def reset(self, invaders_left: int) -> None:
+        self.wave = 1
+        self.wave_size = invaders_left
+        self.prev_invaders_left = invaders_left
+        self.phi = 0.0
+
+    def step(self, invaders_left: int) -> float:
+        if invaders_left > self.prev_invaders_left:
+            # A new wave (or a new game) restored the invader count.
+            self.wave += 1
+            self.wave_size = invaders_left
+        self.prev_invaders_left = invaders_left
+        phi = self.weight * (self.wave_size * self.wave - invaders_left)
+        shaping = self.gamma * phi - self.phi
+        self.phi = phi
+        return shaping
+
+
+class WaveClearPotential:
+    """Potential-based shaping on the number of waves cleared.
+
+    ``phi = weight * (wave - 1)`` only advances when a wave is cleared (the
+    invader count is restored), so ``step`` emits a single ``~weight`` bonus at
+    that moment and a tiny ``-(1 - gamma) * phi`` drift otherwise.  Unlike the
+    per-kill ``InvadersProgressPotential``, this provides no reward for
+    individual kills; it only rewards surviving to clear a wave.
+    """
+
+    def __init__(self, weight: float, gamma: float) -> None:
+        if weight < 0:
+            raise ValueError("Shaping weight must be non-negative.")
+        if not 0 < gamma <= 1:
+            raise ValueError("Shaping gamma must be in (0, 1].")
+        self.weight = weight
+        self.gamma = gamma
+        self.wave = 1
+        self.prev_invaders_left = 0
+        self.phi = 0.0
+
+    def reset(self, invaders_left: int) -> None:
+        self.wave = 1
+        self.prev_invaders_left = invaders_left
+        self.phi = 0.0
+
+    def step(self, invaders_left: int) -> float:
+        if invaders_left > self.prev_invaders_left:
+            # A wave was cleared (or a new game started): invaders restored.
+            self.wave += 1
+        self.prev_invaders_left = invaders_left
+        phi = self.weight * (self.wave - 1)
+        shaping = self.gamma * phi - self.phi
+        self.phi = phi
+        return shaping
+
+
+class RewardTransform(gym.Wrapper):
+    """Training-only reward transform plus optional potential-based shaping.
+
+    The returned reward is the reward used for learning; the untouched ALE
+    reward is kept in ``info["raw_reward"]`` so episode returns stay comparable
+    with evaluation (which never uses this wrapper).
+    """
+
+    def __init__(
+        self,
+        env: gym.Env,
+        reward_mode: str = "sign",
+        reward_scale: float = 10.0,
+        reward_clip: float | None = None,
+        shaping: str = "none",
+        shaping_weight: float = 0.5,
+        survival_bonus: float = 0.0,
+        gamma: float = 0.99,
+    ) -> None:
+        super().__init__(env)
+        if reward_mode not in ("sign", "magnitude"):
+            raise ValueError(f"Unknown reward mode: {reward_mode!r}.")
+        if shaping not in ("none", "invaders", "wave"):
+            raise ValueError(f"Unknown shaping mode: {shaping!r}.")
+        if reward_mode == "magnitude" and reward_scale <= 0:
+            raise ValueError("Reward scale must be positive.")
+        if reward_clip is not None and reward_clip <= 0:
+            raise ValueError("Reward clip must be positive when set.")
+        if survival_bonus < 0:
+            raise ValueError("Survival bonus must be non-negative.")
+        self.reward_mode = reward_mode
+        self.reward_scale = reward_scale
+        self.reward_clip = reward_clip
+        self.survival_bonus = survival_bonus
+        if shaping == "invaders":
+            self.potential = InvadersProgressPotential(shaping_weight, gamma)
+        elif shaping == "wave":
+            self.potential = WaveClearPotential(shaping_weight, gamma)
+        else:
+            self.potential = None
+
+    def _invaders_left(self) -> int:
+        value = int(self.unwrapped.ale.getRAM()[INVADERS_LEFT_RAM])
+        if not 0 <= value <= 64:
+            raise RuntimeError(
+                f"Unexpected invaders-left value {value} from RAM byte "
+                f"{INVADERS_LEFT_RAM}; the ROM layout may have changed."
+            )
+        return value
+
+    def reset(self, **kwargs):
+        observation, info = self.env.reset(**kwargs)
+        if self.potential is not None:
+            self.potential.reset(self._invaders_left())
+        info["raw_reward"] = 0.0
+        return observation, info
+
+    def step(self, action):
+        observation, reward, terminated, truncated, info = self.env.step(action)
+        raw_reward = float(reward)
+        transformed_reward = (
+            min(raw_reward, self.reward_clip)
+            if self.reward_clip is not None
+            else raw_reward
+        )
+        if self.reward_mode == "magnitude":
+            train_reward = transformed_reward / self.reward_scale
+        else:
+            train_reward = float(np.sign(transformed_reward))
+        if self.potential is not None:
+            train_reward += self.potential.step(self._invaders_left())
+        if self.survival_bonus and not (terminated or truncated):
+            train_reward += self.survival_bonus
+        info["raw_reward"] = raw_reward
+        return observation, train_reward, terminated, truncated, info
+
+
 def make_env(
     seed: int,
     render_mode: str | None = None,
     raw_frame_callback: Callable[[np.ndarray], None] | None = None,
     training: bool = False,
     max_pool: bool = True,
+    reward_mode: str | None = None,
+    reward_scale: float = 10.0,
+    reward_clip: float | None = None,
+    shaping: str = "none",
+    shaping_weight: float = 0.5,
+    survival_bonus: float = 0.0,
+    gamma: float = 0.99,
 ) -> gym.Env:
     gym.register_envs(ale_py)
     env = gym.make(
@@ -89,6 +254,17 @@ def make_env(
         preprocessing._get_obs = last_frame_obs
     if training:
         env = EpisodicLife(env)
+    if reward_mode is not None or shaping != "none" or survival_bonus > 0:
+        env = RewardTransform(
+            env,
+            reward_mode=reward_mode or "sign",
+            reward_scale=reward_scale,
+            reward_clip=reward_clip,
+            shaping=shaping,
+            shaping_weight=shaping_weight,
+            survival_bonus=survival_bonus,
+            gamma=gamma,
+        )
     env = FrameStackObservation(env, stack_size=4)
     env.action_space.seed(seed)
     return env
@@ -98,5 +274,24 @@ def make_env_thunk(
     seed: int,
     max_pool: bool = True,
     training: bool = True,
+    reward_mode: str | None = None,
+    reward_scale: float = 10.0,
+    reward_clip: float | None = None,
+    shaping: str = "none",
+    shaping_weight: float = 0.5,
+    survival_bonus: float = 0.0,
+    gamma: float = 0.99,
 ) -> Callable[[], gym.Env]:
-    return partial(make_env, seed=seed, training=training, max_pool=max_pool)
+    return partial(
+        make_env,
+        seed=seed,
+        training=training,
+        max_pool=max_pool,
+        reward_mode=reward_mode,
+        reward_scale=reward_scale,
+        reward_clip=reward_clip,
+        shaping=shaping,
+        shaping_weight=shaping_weight,
+        survival_bonus=survival_bonus,
+        gamma=gamma,
+    )

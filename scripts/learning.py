@@ -81,6 +81,7 @@ def optimize(
     replay_sampling: str = "uniform",
     priority_beta: float = 0.4,
     td_errors_out: list[float] | None = None,
+    n_step: int = 1,
 ) -> float:
     sample_indices = None
     importance_weights = None
@@ -102,7 +103,9 @@ def optimize(
 
     current_q = online(state_tensor).gather(1, action_tensor).squeeze(1)
     next_q = bootstrap_q_values(online, target, next_state_tensor, double_dqn)
-    expected_q = reward_tensor + gamma * (1.0 - done_tensor) * next_q
+    # The stored reward is the n-step return, so the bootstrap is discounted by
+    # gamma ** n_step. Terminal/partial transitions carry done=1 and are masked.
+    expected_q = reward_tensor + (gamma**n_step) * (1.0 - done_tensor) * next_q
 
     td_errors = expected_q - current_q
     if td_errors_out is not None:
