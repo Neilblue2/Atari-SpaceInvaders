@@ -126,7 +126,8 @@ def main():
              "shaping_weight_sign": ("Abl-5e", "Abl-5b"),
              "shaping_low_magnitude": ("Abl-5d", "Abl-5a"),
              "survival_bonus": ("Abl-5f", "Abl-5a"),
-             "wave_clear": ("Abl-5g", "Abl-5a")}
+             "wave_clear": ("Abl-5g", "Abl-5a"),
+             "death_penalty": ("Abl-5h", "Abl-5a")}
     rng = np.random.default_rng(202600)
     def bootstrap_effect(terms):
         estimate = sum(weight * metrics.aggregate_iqm(scores[name]) for name, weight in terms)
@@ -153,7 +154,7 @@ def main():
     for filename, names, field in [
         ("learning_curves.png", ["Exp-1", "Exp-2", "Exp-3"], "score"),
         ("ablation_curves.png", ["Exp-3", "Abl-1b", "Abl-1c", "Abl-2a", "Abl-3a"], "score"),
-        ("reward_curves.png", ["Exp-1", "Abl-4", "Abl-5a", "Abl-5b", "Abl-5c", "Abl-5d", "Abl-5e", "Abl-5f", "Abl-5g"], "score"),
+        ("reward_curves.png", ["Exp-1", "Abl-4", "Abl-5a", "Abl-5b", "Abl-5c", "Abl-5d", "Abl-5e", "Abl-5f", "Abl-5g", "Abl-5h"], "score"),
         ("q_bias_curves.png", ["Exp-1", "Exp-2", "Exp-3"], "q_bias")]:
         fig, ax = plt.subplots()
         for name in names:

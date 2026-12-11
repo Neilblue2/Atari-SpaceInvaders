@@ -112,6 +112,24 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--death-penalty",
+        type=float,
+        default=0.0,
+        help=(
+            "Penalty subtracted from the training reward on each life loss "
+            "(0 = disabled)."
+        ),
+    )
+    parser.add_argument(
+        "--dodge-bonus",
+        type=float,
+        default=0.0,
+        help=(
+            "Bonus added to the training reward on each successful dodge of a "
+            "threatening bullet (0 = disabled)."
+        ),
+    )
+    parser.add_argument(
         "--optimizer",
         choices=("adam", "rmsprop"),
         default="adam",
@@ -183,6 +201,10 @@ def parse_args() -> argparse.Namespace:
         parser.error("--reward-clip must be positive when set.")
     if args.survival_bonus < 0:
         parser.error("--survival-bonus must be non-negative.")
+    if args.death_penalty < 0:
+        parser.error("--death-penalty must be non-negative.")
+    if args.dodge_bonus < 0:
+        parser.error("--dodge-bonus must be non-negative.")
     if args.shaping_weight < 0:
         parser.error("--shaping-weight must be non-negative.")
     if args.learning_rate is not None and args.learning_rate <= 0:
@@ -704,6 +726,8 @@ def main() -> None:
                 shaping=args.shaping,
                 shaping_weight=args.shaping_weight,
                 survival_bonus=args.survival_bonus,
+                death_penalty=args.death_penalty,
+                dodge_bonus=args.dodge_bonus,
                 gamma=DISCOUNT,
             )
             for index in range(args.num_envs)

@@ -8,6 +8,8 @@ import gymnasium as gym
 import numpy as np
 from gymnasium.wrappers import AtariPreprocessing, FrameStackObservation
 
+from .danger import DodgeDetector, player_pixel_x
+
 
 class RawFrameCapture(gym.Wrapper):
     def __init__(
@@ -151,6 +153,8 @@ class RewardTransform(gym.Wrapper):
         shaping: str = "none",
         shaping_weight: float = 0.5,
         survival_bonus: float = 0.0,
+        death_penalty: float = 0.0,
+        dodge_bonus: float = 0.0,
         gamma: float = 0.99,
     ) -> None:
         super().__init__(env)
@@ -164,10 +168,19 @@ class RewardTransform(gym.Wrapper):
             raise ValueError("Reward clip must be positive when set.")
         if survival_bonus < 0:
             raise ValueError("Survival bonus must be non-negative.")
+        if death_penalty < 0:
+            raise ValueError("Death penalty must be non-negative.")
+        if dodge_bonus < 0:
+            raise ValueError("Dodge bonus must be non-negative.")
         self.reward_mode = reward_mode
         self.reward_scale = reward_scale
         self.reward_clip = reward_clip
         self.survival_bonus = survival_bonus
+        self.death_penalty = death_penalty
+        self.prev_lives = None
+        self.dodge_detector = (
+            DodgeDetector(dodge_bonus) if dodge_bonus > 0 else None
+        )
         if shaping == "invaders":
             self.potential = InvadersProgressPotential(shaping_weight, gamma)
         elif shaping == "wave":
@@ -188,6 +201,9 @@ class RewardTransform(gym.Wrapper):
         observation, info = self.env.reset(**kwargs)
         if self.potential is not None:
             self.potential.reset(self._invaders_left())
+        self.prev_lives = self.unwrapped.ale.lives()
+        if self.dodge_detector is not None:
+            self.dodge_detector.reset()
         info["raw_reward"] = 0.0
         return observation, info
 
@@ -207,6 +223,14 @@ class RewardTransform(gym.Wrapper):
             train_reward += self.potential.step(self._invaders_left())
         if self.survival_bonus and not (terminated or truncated):
             train_reward += self.survival_bonus
+        if self.death_penalty:
+            lives = self.unwrapped.ale.lives()
+            if self.prev_lives is not None and lives < self.prev_lives:
+                train_reward -= self.death_penalty
+            self.prev_lives = lives
+        if self.dodge_detector is not None:
+            player_x = player_pixel_x(self.unwrapped.ale.getRAM())
+            train_reward += self.dodge_detector.step(self.unwrapped.ale, player_x)
         info["raw_reward"] = raw_reward
         return observation, train_reward, terminated, truncated, info
 
@@ -223,6 +247,8 @@ def make_env(
     shaping: str = "none",
     shaping_weight: float = 0.5,
     survival_bonus: float = 0.0,
+    death_penalty: float = 0.0,
+    dodge_bonus: float = 0.0,
     gamma: float = 0.99,
 ) -> gym.Env:
     gym.register_envs(ale_py)
@@ -254,7 +280,13 @@ def make_env(
         preprocessing._get_obs = last_frame_obs
     if training:
         env = EpisodicLife(env)
-    if reward_mode is not None or shaping != "none" or survival_bonus > 0:
+    if (
+        reward_mode is not None
+        or shaping != "none"
+        or survival_bonus > 0
+        or death_penalty > 0
+        or dodge_bonus > 0
+    ):
         env = RewardTransform(
             env,
             reward_mode=reward_mode or "sign",
@@ -263,6 +295,8 @@ def make_env(
             shaping=shaping,
             shaping_weight=shaping_weight,
             survival_bonus=survival_bonus,
+            death_penalty=death_penalty,
+            dodge_bonus=dodge_bonus,
             gamma=gamma,
         )
     env = FrameStackObservation(env, stack_size=4)
@@ -280,6 +314,8 @@ def make_env_thunk(
     shaping: str = "none",
     shaping_weight: float = 0.5,
     survival_bonus: float = 0.0,
+    death_penalty: float = 0.0,
+    dodge_bonus: float = 0.0,
     gamma: float = 0.99,
 ) -> Callable[[], gym.Env]:
     return partial(
@@ -293,5 +329,7 @@ def make_env_thunk(
         shaping=shaping,
         shaping_weight=shaping_weight,
         survival_bonus=survival_bonus,
+        death_penalty=death_penalty,
+        dodge_bonus=dodge_bonus,
         gamma=gamma,
     )

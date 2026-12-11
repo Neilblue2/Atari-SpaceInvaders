@@ -230,10 +230,18 @@ class DoubleDQNTests(unittest.TestCase):
 
 
 class RewardTransformTests(unittest.TestCase):
+    class _FakeALE:
+        def lives(self) -> int:
+            return 3
+
+        def getRAM(self) -> np.ndarray:
+            return np.zeros(128, dtype=np.uint8)
+
     class ConstantRewardEnv(gym.Env):
         def __init__(self, reward: float, terminated: bool = False) -> None:
             self.reward = reward
             self.terminated = terminated
+            self.ale = RewardTransformTests._FakeALE()
             self.observation_space = gym.spaces.Box(
                 0, 255, (4, 84, 84), dtype=np.uint8
             )
@@ -307,6 +315,55 @@ class RewardTransformTests(unittest.TestCase):
         self.assertAlmostEqual(potential.step(36), 0.99, places=6)
         # In the next wave the potential drifts by -(1 - gamma) * phi.
         self.assertAlmostEqual(potential.step(35), -0.01, places=6)
+
+    def test_death_penalty_applied_on_life_loss(self) -> None:
+        from scripts.environment import RewardTransform
+
+        class FakeALE:
+            def __init__(self) -> None:
+                self._lives = 3
+
+            def lives(self) -> int:
+                return self._lives
+
+            def getRAM(self) -> np.ndarray:
+                return np.zeros(128, dtype=np.uint8)
+
+        class LiveEnv(gym.Env):
+            def __init__(self) -> None:
+                self.ale = FakeALE()
+                self.observation_space = gym.spaces.Box(
+                    0, 255, (4, 84, 84), dtype=np.uint8
+                )
+                self.action_space = gym.spaces.Discrete(1)
+
+            def reset(self, **kwargs):
+                return np.zeros((4, 84, 84), dtype=np.uint8), {}
+
+            def step(self, action):
+                return (
+                    np.zeros((4, 84, 84), dtype=np.uint8),
+                    0.0,
+                    False,
+                    False,
+                    {},
+                )
+
+            def close(self):
+                pass
+
+        env = RewardTransform(LiveEnv(), reward_mode="sign", death_penalty=1.0)
+        env.reset()
+        # Normal step with no life loss: no penalty.
+        _, reward, _, _, _ = env.step(0)
+        self.assertAlmostEqual(reward, 0.0)
+        # Lose a life: the penalty is subtracted once.
+        env.unwrapped.ale._lives = 2
+        _, reward, _, _, _ = env.step(0)
+        self.assertAlmostEqual(reward, -1.0)
+        # Same life count afterwards: no further penalty.
+        _, reward, _, _, _ = env.step(0)
+        self.assertAlmostEqual(reward, 0.0)
 
 
 class NStepTests(unittest.TestCase):

@@ -68,6 +68,13 @@ EXPERIMENTS = {
         "--reward-clip", "30",
         "--shaping", "wave", "--shaping-weight", "1.0",
     ],
+    # Phoenix-style death penalty on the magnitude base (Abl-5a).
+    "Abl-5h": [
+        "--algorithm", "dqn",
+        "--reward-mode", "magnitude", "--reward-scale", "10",
+        "--reward-clip", "30",
+        "--death-penalty", "1.0",
+    ],
 }
 
 
@@ -104,6 +111,7 @@ def _run_one(
         expected_shaping = flag_value("--shaping", "none")
         expected_shaping_weight = float(flag_value("--shaping-weight", "0.5"))
         expected_survival_bonus = float(flag_value("--survival-bonus", "0"))
+        expected_death_penalty = float(flag_value("--death-penalty", "0"))
         expected_config = {
             "algorithm": expected_algorithm,
             "seed": seed,
@@ -131,6 +139,7 @@ def _run_one(
             "shaping": expected_shaping,
             "shaping_weight": expected_shaping_weight,
             "survival_bonus": expected_survival_bonus,
+            "death_penalty": expected_death_penalty,
             "target_update_frequency": args.target_update_frequency,
         }
         # Older runs predate the v2 flags; their implicit defaults still match.
@@ -139,7 +148,7 @@ def _run_one(
                            "reward_mode": "sign", "reward_scale": 10.0,
                            "reward_clip": None,
                            "shaping": "none", "shaping_weight": 0.5,
-                           "survival_bonus": 0.0}
+                           "survival_bonus": 0.0, "death_penalty": 0.0}
         mismatched = [
             key for key, value in expected_config.items()
             if config.get(key, config_defaults.get(key)) != value
