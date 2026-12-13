@@ -141,6 +141,7 @@ def _run_one(
         expected_survival_bonus = float(flag_value("--survival-bonus", "0"))
         expected_death_penalty = float(flag_value("--death-penalty", "0"))
         expected_dodge_bonus = float(flag_value("--dodge-bonus", "0"))
+        expected_eval_seed = int(flag_value("--eval-seed", str(args.eval_seed)))
         expected_config = {
             "algorithm": expected_algorithm,
             "seed": seed,
@@ -170,6 +171,7 @@ def _run_one(
             "survival_bonus": expected_survival_bonus,
             "death_penalty": expected_death_penalty,
             "dodge_bonus": expected_dodge_bonus,
+            "eval_seed": expected_eval_seed,
             "target_update_frequency": args.target_update_frequency,
         }
         # Older runs predate the v2 flags; their implicit defaults still match.
@@ -179,10 +181,13 @@ def _run_one(
                            "reward_clip": None,
                            "shaping": "none", "shaping_weight": 0.5,
                            "survival_bonus": 0.0, "death_penalty": 0.0,
-                           "dodge_bonus": 0.0}
+                           "dodge_bonus": 0.0, "eval_seed": 30_000}
+        # Runs made before validation/test seeds were separated used
+        # seed + 10000 internally; skip the eval_seed check if it is absent.
         mismatched = [
             key for key, value in expected_config.items()
-            if config.get(key, config_defaults.get(key)) != value
+            if not (key == "eval_seed" and "eval_seed" not in config)
+            and config.get(key, config_defaults.get(key)) != value
         ]
         if mismatched:
             raise SystemExit(f"Existing run configuration does not match {experiment}, seed {seed}: {output}")
@@ -214,6 +219,7 @@ def _run_one(
                "--total-steps", str(args.total_steps),
                "--eval-interval", str(args.eval_interval),
                "--eval-episodes", str(args.eval_episodes),
+               "--eval-seed", str(args.eval_seed),
                "--replay-capacity", str(args.replay_capacity),
                "--learning-starts", str(args.learning_starts),
                "--batch-size", str(args.batch_size), "--device", args.device,
@@ -246,6 +252,15 @@ def main():
     parser.add_argument("--total-steps", type=int, default=10_000_000)
     parser.add_argument("--eval-interval", type=int, default=200_000)
     parser.add_argument("--eval-episodes", type=int, default=10)
+    parser.add_argument(
+        "--eval-seed",
+        type=int,
+        default=30_000,
+        help=(
+            "Validation seed for training-time evaluation and best-checkpoint "
+            "selection. Use a different seed set for the final test."
+        ),
+    )
     parser.add_argument("--replay-capacity", type=int, default=500_000)
     parser.add_argument("--learning-starts", type=int, default=25_000)
     parser.add_argument("--batch-size", type=int, default=32)

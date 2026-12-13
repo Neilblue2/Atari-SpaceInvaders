@@ -177,6 +177,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--epsilon-anneal-steps", type=int, default=1_000_000)
     parser.add_argument("--eval-interval", type=int, default=100_000)
     parser.add_argument("--eval-episodes", type=int, default=5)
+    parser.add_argument(
+        "--eval-seed",
+        type=int,
+        default=30_000,
+        help=(
+            "Validation seed used for training-time evaluation and best "
+            "checkpoint selection. Keep this disjoint from the final test "
+            "seed set."
+        ),
+    )
     parser.add_argument("--checkpoint-interval", type=int, default=100_000)
     parser.add_argument("--log-interval", type=int, default=10_000)
     parser.add_argument("--seed", type=int, default=42)
@@ -785,7 +795,7 @@ def main() -> None:
             config_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         metrics_path = args.output_dir / "metrics.csv"
         best_checkpoint_path = args.output_dir / "best.pt"
-        eval_seed = args.seed + 10_000
+        eval_seed = args.eval_seed
         best_eval_return = validate_best_checkpoint(
             best_checkpoint_path,
             args.algorithm,
