@@ -75,6 +75,34 @@ EXPERIMENTS = {
         "--reward-clip", "30",
         "--death-penalty", "1.0",
     ],
+    # Full tactical reward: death penalty + TTC-gated dodge bonus + wave-clear
+    # potential on the magnitude base (Abl-5a). The dodge bonus is a small hint
+    # (0.02) to avoid rewarding combat avoidance.
+    "Abl-5i": [
+        "--algorithm", "dqn",
+        "--reward-mode", "magnitude", "--reward-scale", "10",
+        "--reward-clip", "30",
+        "--death-penalty", "1.0",
+        "--dodge-bonus", "0.02",
+        "--shaping", "wave", "--shaping-weight", "1.0",
+    ],
+    # Stronger death penalty control (compare against Abl-5h at -1.0).
+    "Abl-5j": [
+        "--algorithm", "dqn",
+        "--reward-mode", "magnitude", "--reward-scale", "10",
+        "--reward-clip", "30",
+        "--death-penalty", "2.0",
+    ],
+    # Full tactical with a stronger death penalty (-2.0) and a more salient
+    # TTC-gated dodge bonus (0.1).
+    "Abl-5k": [
+        "--algorithm", "dqn",
+        "--reward-mode", "magnitude", "--reward-scale", "10",
+        "--reward-clip", "30",
+        "--death-penalty", "2.0",
+        "--dodge-bonus", "0.1",
+        "--shaping", "wave", "--shaping-weight", "1.0",
+    ],
 }
 
 
@@ -112,6 +140,7 @@ def _run_one(
         expected_shaping_weight = float(flag_value("--shaping-weight", "0.5"))
         expected_survival_bonus = float(flag_value("--survival-bonus", "0"))
         expected_death_penalty = float(flag_value("--death-penalty", "0"))
+        expected_dodge_bonus = float(flag_value("--dodge-bonus", "0"))
         expected_config = {
             "algorithm": expected_algorithm,
             "seed": seed,
@@ -140,6 +169,7 @@ def _run_one(
             "shaping_weight": expected_shaping_weight,
             "survival_bonus": expected_survival_bonus,
             "death_penalty": expected_death_penalty,
+            "dodge_bonus": expected_dodge_bonus,
             "target_update_frequency": args.target_update_frequency,
         }
         # Older runs predate the v2 flags; their implicit defaults still match.
@@ -148,7 +178,8 @@ def _run_one(
                            "reward_mode": "sign", "reward_scale": 10.0,
                            "reward_clip": None,
                            "shaping": "none", "shaping_weight": 0.5,
-                           "survival_bonus": 0.0, "death_penalty": 0.0}
+                           "survival_bonus": 0.0, "death_penalty": 0.0,
+                           "dodge_bonus": 0.0}
         mismatched = [
             key for key, value in expected_config.items()
             if config.get(key, config_defaults.get(key)) != value

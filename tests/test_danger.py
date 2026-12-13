@@ -23,9 +23,11 @@ class DangerTests(unittest.TestCase):
         detector = DodgeDetector(bonus=0.25, column_radius=8.0, required_aligned=2)
         ale = FakeALE()
 
+        # A bullet close to the player (bottom 183, imminent) in the player's
+        # column; the player dodges out of the column on the third step.
         with patch("scripts.danger._detect", return_value=([], [])):
             with patch.object(
-                detector, "_enemy_bullets", return_value=[(50, 100, 108)]
+                detector, "_enemy_bullets", return_value=[(50, 175, 183)]
             ):
                 r1 = detector.step(ale, 50.0)  # bullet enters player's column
                 r2 = detector.step(ale, 50.0)  # still aligned (threat grows)
@@ -42,10 +44,25 @@ class DangerTests(unittest.TestCase):
         # the player does not move: no dodge should fire.
         with patch("scripts.danger._detect", return_value=([], [])):
             with patch.object(
-                detector, "_enemy_bullets", side_effect=[[(50, 100, 108)], []]
+                detector, "_enemy_bullets", side_effect=[[(50, 175, 183)], []]
             ):
                 r1 = detector.step(ale, 50.0)
                 r2 = detector.step(ale, 50.0)
+        self.assertAlmostEqual(r1, 0.0)
+        self.assertAlmostEqual(r2, 0.0)
+
+    def test_dodge_detector_ttc_gating_blocks_far_bullet(self) -> None:
+        detector = DodgeDetector(bonus=0.25, column_radius=8.0, required_aligned=1)
+        ale = FakeALE()
+
+        # A bullet far above the player (bottom 100, not imminent): even though
+        # the player moves out of its column, no dodge fires.
+        with patch("scripts.danger._detect", return_value=([], [])):
+            with patch.object(
+                detector, "_enemy_bullets", return_value=[(50, 92, 100)]
+            ):
+                r1 = detector.step(ale, 50.0)
+                r2 = detector.step(ale, 70.0)  # player moves out of column
         self.assertAlmostEqual(r1, 0.0)
         self.assertAlmostEqual(r2, 0.0)
 

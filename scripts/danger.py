@@ -18,6 +18,10 @@ PLAYER_X_RAM = 28
 _PIXEL_OFFSET = 122.0
 _PIXEL_SCALE = 0.92
 
+# The player ship never moves vertically; its row is fixed near the bottom of
+# the 210-tall ALE screen.
+PLAYER_ROW = 185.0
+
 
 def player_pixel_x(ram: np.ndarray) -> float:
     return _PIXEL_OFFSET - _PIXEL_SCALE * int(ram[PLAYER_X_RAM])
@@ -60,6 +64,7 @@ class DodgeDetector:
         bonus: float,
         column_radius: float = 8.0,
         required_aligned: int = 1,
+        ttc_threshold: float = 25.0,
     ) -> None:
         if bonus < 0:
             raise ValueError("Dodge bonus must be non-negative.")
@@ -67,17 +72,21 @@ class DodgeDetector:
             raise ValueError("Column radius must be positive.")
         if required_aligned < 1:
             raise ValueError("required_aligned must be at least 1.")
+        if ttc_threshold <= 0:
+            raise ValueError("ttc_threshold must be positive.")
         self.bonus = bonus
         self.column_radius = column_radius
         self.required_aligned = required_aligned
+        self.ttc_threshold = ttc_threshold
         self._grayscale = np.empty((210, 160), dtype=np.uint8)
         self._prev_bullets: list[tuple[int, int, int]] = []
-        self._threat_counts: dict[int, int] = {}
+        # bx -> (aligned_steps, last_bottom_y)
+        self._threats: dict[int, tuple[int, int]] = {}
         self._prev_player_x: float | None = None
 
     def reset(self) -> None:
         self._prev_bullets = []
-        self._threat_counts = {}
+        self._threats = {}
         self._prev_player_x = None
 
     def _enemy_bullets(self, bullets: list) -> list:
@@ -119,26 +128,29 @@ class DodgeDetector:
         reward = 0.0
         if self._prev_player_x is not None:
             moved = abs(player_x - self._prev_player_x) > 0.5
-            for bx, count in list(self._threat_counts.items()):
+            for bx, (count, last_bottom) in list(self._threats.items()):
                 still_threat = bx in threatening
                 if still_threat:
-                    self._threat_counts[bx] = count + 1
+                    self._threats[bx] = (count + 1, threatening[bx][1])
                 else:
-                    # The bullet is no longer threatening. It is a dodge only
-                    # if the player moved away and the bullet has not passed.
+                    # The bullet is no longer threatening. It counts as a dodge
+                    # only if the player moved away, the bullet had been aligned
+                    # long enough, and it was close to impact (TTC gating).
                     player_safe = abs(bx - player_x) > self.column_radius
+                    imminent = last_bottom >= PLAYER_ROW - self.ttc_threshold
                     if (
                         moved
                         and player_safe
+                        and imminent
                         and count >= self.required_aligned
                     ):
                         reward += self.bonus
-                    del self._threat_counts[bx]
+                    del self._threats[bx]
 
         # Start (or restart) threat tracking for bullets currently threatening.
-        for bx in threatening:
-            if bx not in self._threat_counts:
-                self._threat_counts[bx] = 1
+        for bx, (by, bend) in threatening.items():
+            if bx not in self._threats:
+                self._threats[bx] = (1, bend)
 
         self._prev_bullets = bullets
         self._prev_player_x = player_x
