@@ -81,8 +81,7 @@ def main() -> None:
 
             player_x = player_pixel_x(env.unwrapped.ale.getRAM())
             dodge_reward = detector.step(env.unwrapped.ale, player_x)
-            if dodge_reward > 0:
-                dodges += 1
+            dodges += int(dodge_reward)
 
             lives = env.unwrapped.ale.lives()
             if lives < previous_lives:

@@ -25,6 +25,7 @@ import cv2
 import numpy as np
 import torch
 
+from scripts.danger import player_pixel_x
 from scripts.environment import make_env
 from scripts.model import QNetwork
 
@@ -116,12 +117,6 @@ def main() -> None:
     rng = np.random.default_rng(args.seed)
     grayscale = np.empty((210, 160), dtype=np.uint8)
 
-    # RAM[28] is the player's horizontal position (35 = one wall, 117 = the
-    # other). Map it to the 160-wide pixel space the bullets live in. Measured
-    # empirically: RAM 35 -> pixel ~89, RAM 61 -> pixel ~66.
-    def player_x_from_ram() -> float:
-        return 122.0 - 0.92 * int(env.unwrapped.ale.getRAM()[28])
-
     total_enemy = 0
     total_player = 0
     dodge_f = []
@@ -152,7 +147,7 @@ def main() -> None:
             total_enemy += len(enemy)
             total_player += len(player)
 
-            player_x = player_x_from_ram()
+            player_x = player_pixel_x(env.unwrapped.ale.getRAM())
             danger = 0.0
             for bx, by, bend in enemy:
                 if abs(bx - player_x) <= args.column_radius:

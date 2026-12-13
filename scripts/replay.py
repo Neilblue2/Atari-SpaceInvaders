@@ -77,6 +77,7 @@ class FrameReplayBuffer:
         # frames plus the 4-frame stack history.
         self.frame_capacity = capacity + (4 + n_step) * num_envs
         self.frames = np.empty((self.frame_capacity, 84, 84), dtype=np.uint8)
+        self.timeout_stacks: dict[int, np.ndarray] = {}
         self.frame_ids = np.full(self.frame_capacity, -1, dtype=np.int64)
         self.previous_frame_ids = np.full(self.frame_capacity, -1, dtype=np.int64)
         self.frame_env_ids = np.full(self.frame_capacity, -1, dtype=np.int32)
@@ -86,6 +87,7 @@ class FrameReplayBuffer:
         self.transition_env_ids = np.empty(capacity, dtype=np.int32)
         self.actions = np.empty(capacity, dtype=np.int64)
         self.rewards = np.empty(capacity, dtype=np.float32)
+        self.partial_horizons = np.empty(capacity, dtype=np.int32)
         self.dones = np.empty(capacity, dtype=np.bool_)
         self.position = 0
         self.size = 0
@@ -118,6 +120,7 @@ class FrameReplayBuffer:
         previous_frame_id: int,
     ) -> None:
         slot = frame_id % self.frame_capacity
+        self.timeout_stacks.pop(int(self.frame_ids[slot]), None)
         self.frames[slot] = frame
         self.frame_ids[slot] = frame_id
         self.frame_env_ids[slot] = env_id
@@ -136,12 +139,13 @@ class FrameReplayBuffer:
         )
         self.current_frame_ids[env_id] = frame_id
 
-    def start_episode(self, observation: np.ndarray, env_id: int = 0) -> None:
+    def start_episode(self, observation: np.ndarray, env_id: int = 0, *, timeout: bool = False) -> None:
         """Replace a terminal frame with the reset frame at the same time index."""
         self._validate_env_id(env_id)
         frame_id = int(self.current_frame_ids[env_id])
         if frame_id < 0:
             raise RuntimeError("Replay environment has not been started.")
+        final_stack = self._stack(frame_id) if timeout else None
         self._write_frame(
             frame_id,
             self._latest_frame(observation),
@@ -149,6 +153,9 @@ class FrameReplayBuffer:
             env_id,
             -1,
         )
+
+        if final_stack is not None:
+            self.timeout_stacks[frame_id] = final_stack
 
     def append_observation(self, observation: np.ndarray, env_id: int = 0) -> int:
         """Store the newest frame of an observation and return its frame id.
@@ -181,6 +188,7 @@ class FrameReplayBuffer:
         reward: float,
         done: bool,
         env_id: int = 0,
+        horizon: int = 0,
     ) -> None:
         """Write a transition that references already-stored frames."""
         self._validate_env_id(env_id)
@@ -191,6 +199,7 @@ class FrameReplayBuffer:
         self.actions[slot] = action
         self.rewards[slot] = reward
         self.dones[slot] = done
+        self.partial_horizons[slot] = horizon
         if self.sum_tree is not None and self.priorities is not None:
             self.priorities[slot] = self.max_priority
             self.sum_tree.update(slot, self.max_priority**self.priority_alpha)
@@ -307,7 +316,8 @@ class FrameReplayBuffer:
             zip(state_ids, next_state_ids)
         ):
             states[row] = self._stack(int(state_id))
-            next_states[row] = self._stack(int(next_state_id))
+            final_stack = self.timeout_stacks.get(int(next_state_id))
+            next_states[row] = self._stack(int(next_state_id)) if final_stack is None else final_stack
         return (
             states,
             self.actions[slots],
@@ -319,9 +329,13 @@ class FrameReplayBuffer:
     def sample(
         self, batch_size: int
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        batch, _ = self.sample_with_indices(batch_size)
+        return batch
+
+    def sample_with_indices(self, batch_size: int):
         self._validate_batch_size(batch_size)
         slots = self.rng.integers(0, self.size, size=batch_size)
-        return self._build_batch(slots)
+        return self._build_batch(slots), slots
 
     def sample_prioritized(
         self, batch_size: int, beta: float

@@ -316,6 +316,36 @@ class RewardTransformTests(unittest.TestCase):
         # In the next wave the potential drifts by -(1 - gamma) * phi.
         self.assertAlmostEqual(potential.step(35), -0.01, places=6)
 
+    def test_wave_boundary_through_episodic_life(self):
+        from scripts.environment import EpisodicLife, RewardTransform
+
+        for lives, game_over, timeout, expected in (
+            (2, False, False, -1.0),  # life loss
+            (0, True, False, -1.0),   # game over
+            (0, True, True, -1.0),    # termination takes precedence
+            (3, False, True, 0.98),   # timeout on another wave clear
+        ):
+            with self.subTest(lives=lives, game_over=game_over, timeout=timeout):
+                base = self.ConstantRewardEnv(0)
+                env = RewardTransform(EpisodicLife(base), shaping="wave", shaping_weight=1)
+                ram = np.zeros(128, dtype=np.uint8)
+                with patch.object(base.ale, "getRAM", return_value=ram):
+                    env.reset()
+                    ram[17] = 36
+                    self.assertAlmostEqual(env.step(0)[1], 0.99)
+                    ram[17] = 0
+                    self.assertAlmostEqual(env.step(0)[1], -0.01)
+                    ram[17] = 36
+                    obs = observation(0)
+                    with patch.object(base.ale, "lives", return_value=lives), patch.object(
+                        base, "step", return_value=(obs, 0, game_over, timeout, {})
+                    ):
+                        _, reward, terminated, truncated, _ = env.step(0)
+                    self.assertEqual(terminated, lives < 3)
+                    self.assertEqual(truncated, timeout)
+                    self.assertAlmostEqual(reward, expected)
+                    self.assertEqual(env.potential.phi, 0 if terminated else 2)
+
     def test_death_penalty_applied_on_life_loss(self) -> None:
         from scripts.environment import RewardTransform
 
@@ -426,6 +456,85 @@ class NStepTests(unittest.TestCase):
             self.assertTrue(bool(replay.dones[slot]))
             self.assertEqual(int(replay.transition_next_frame_ids[slot]), 5)
         self.assertEqual(len(queues[0]), 0)
+
+    def test_timeout_bootstraps_from_final_observation_at_actual_horizon(self):
+        from collections import deque
+        from train_dqn import _add_nstep_transitions, _replay_observations
+
+        terminated = np.array([False])
+        truncated = np.array([True])
+        reset_obs = observation(99)[None]
+        final = _replay_observations(
+            reset_obs, terminated, truncated, {"final_obs": [observation(2)]}
+        )
+        self.assertEqual(int(reset_obs.max()), 99)
+        for n in (1, 3):
+            replay = FrameReplayBuffer(capacity=8, seed=0, n_step=n)
+            replay.start(observation(0))
+            actions, rewards = np.array([0]), np.array([1.0])
+            if n == 1:
+                replay.add_batch(actions, rewards, terminated, final)
+            else:
+                queues = [deque()]
+                _add_nstep_transitions(replay, queues, actions, rewards, terminated,
+                                       observation(1)[None], 0.9)
+                _add_nstep_transitions(replay, queues, actions, rewards, truncated,
+                                       final, 0.9, terminated=terminated)
+                self.assertFalse(queues[0])
+                np.testing.assert_array_equal(replay.partial_horizons[:2], [2, 1])
+                np.testing.assert_allclose(replay.rewards[:2], [1.9, 1])
+            replay.start_episode(reset_obs[0], timeout=True)
+            _, _, _, next_states, dones = replay._build_batch(np.arange(replay.size))
+            self.assertFalse(dones.any())
+            np.testing.assert_array_equal(next_states[:, -1], 2)
+
+    def test_native_ale_timeout_returns_current_screen(self) -> None:
+        import cv2
+        from contextlib import closing
+        from gymnasium.vector import AutoresetMode, SyncVectorEnv
+        from scripts.environment import make_env
+        from train_dqn import _replay_observations
+
+        real_make = gym.make
+
+        def make_limited(game, **kwargs):
+            return real_make(game, max_num_frames_per_episode=107, **kwargs)
+
+        with patch("scripts.environment.gym.make", side_effect=make_limited):
+            env = make_env(42, training=True, shaping="wave")
+
+        final_screen = np.empty((210, 160), dtype=np.uint8)
+        base_env = env.unwrapped
+        original_step = base_env.step
+
+        def capture_timeout(action):
+            result = original_step(action)
+            if result[3]:
+                base_env.ale.getScreenGrayscale(final_screen)
+            return result
+
+        with patch.object(base_env, "step", side_effect=capture_timeout):
+            with closing(SyncVectorEnv(
+                [lambda: env], autoreset_mode=AutoresetMode.SAME_STEP
+            )) as vector:
+                observations, _ = vector.reset(seed=42)
+                replay = FrameReplayBuffer(capacity=64, seed=42)
+                replay.start(observations[0])
+                actions = np.array([4])
+                for _ in range(40):
+                    observations, rewards, terminated, truncated, infos = vector.step(actions)
+                    frames = _replay_observations(observations, terminated, truncated, infos)
+                    replay.add_batch(actions, rewards, terminated, frames)
+                    if terminated[0] or truncated[0]:
+                        break
+                self.assertTrue(truncated[0])
+                self.assertFalse(terminated[0])
+                replay.start_episode(observations[0], timeout=True)
+                _, _, _, next_states, dones = replay._build_batch(np.array([replay.size - 1]))
+
+        expected = cv2.resize(final_screen, (84, 84), interpolation=cv2.INTER_AREA)
+        np.testing.assert_array_equal(next_states[0, -1], expected)
+        self.assertFalse(dones[0])
 
     def test_info_values_prefers_final_info_on_autoreset(self) -> None:
         from train_dqn import _info_values

@@ -29,6 +29,18 @@ class RawFrameCapture(gym.Wrapper):
         return result
 
 
+class _SpaceInvadersPreprocessing(AtariPreprocessing):
+    def step(self, action):
+        observation, reward, terminated, truncated, info = super().step(action)
+        if truncated and not terminated:
+            # Gymnasium can exit the frame-skip loop before refreshing the
+            # pooling buffers. Use the actual final screen for bootstrapping.
+            self.ale.getScreenGrayscale(self.obs_buffer[0])
+            self.obs_buffer[1][:] = self.obs_buffer[0]
+            observation = self._get_obs()
+        return observation, reward, terminated, truncated, info
+
+
 class EpisodicLife(gym.Wrapper):
     """End a training episode on life loss while continuing the same game."""
     def __init__(self, env):
@@ -125,7 +137,11 @@ class WaveClearPotential:
         self.prev_invaders_left = invaders_left
         self.phi = 0.0
 
-    def step(self, invaders_left: int) -> float:
+    def step(self, invaders_left: int, *, terminated: bool = False) -> float:
+        if terminated:
+            shaping = -self.phi
+            self.phi = 0.0
+            return shaping
         if invaders_left > self.prev_invaders_left:
             # A wave was cleared (or a new game started): invaders restored.
             self.wave += 1
@@ -219,7 +235,9 @@ class RewardTransform(gym.Wrapper):
             train_reward = transformed_reward / self.reward_scale
         else:
             train_reward = float(np.sign(transformed_reward))
-        if self.potential is not None:
+        if isinstance(self.potential, WaveClearPotential):
+            train_reward += self.potential.step(self._invaders_left(), terminated=terminated)
+        elif self.potential is not None:
             train_reward += self.potential.step(self._invaders_left())
         if self.survival_bonus and not (terminated or truncated):
             train_reward += self.survival_bonus
@@ -262,7 +280,7 @@ def make_env(
         if render_mode != "rgb_array":
             raise ValueError("Raw frame capture requires render_mode='rgb_array'.")
         env = RawFrameCapture(env, raw_frame_callback)
-    env = AtariPreprocessing(
+    env = _SpaceInvadersPreprocessing(
         env,
         noop_max=30,
         frame_skip=4,

@@ -1,70 +1,141 @@
+from __future__ import annotations
+
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 
 from scripts.danger import DodgeDetector, player_pixel_x
+from scripts.environment import make_env
+
+
+_ENEMY = (142, 142, 142)
+_BUNKER = (181, 83, 40)
+_SHIP = (50, 132, 50)
 
 
 class FakeALE:
-    def getScreenGrayscale(self, buf: np.ndarray) -> None:
-        buf[:] = 0
+    def __init__(self) -> None:
+        self.frame = np.zeros((210, 160, 3), dtype=np.uint8)
+        self.lives_remaining = 3
+
+    def getScreenRGB(self, buffer: np.ndarray) -> None:
+        buffer[:] = self.frame
+
+    def lives(self) -> int:
+        return self.lives_remaining
 
 
 class DangerTests(unittest.TestCase):
-    def test_player_pixel_x_mapping(self) -> None:
-        ram = np.zeros(128, dtype=np.uint8)
-        ram[28] = 35
-        self.assertAlmostEqual(player_pixel_x(ram), 89.8, places=1)
-        ram[28] = 61
-        self.assertAlmostEqual(player_pixel_x(ram), 65.9, places=1)
+    def setUp(self) -> None:
+        self.ale = FakeALE()
+        self.detector = DodgeDetector(bonus=0.25)
 
-    def test_dodge_detector_rewards_dodge_after_move(self) -> None:
-        detector = DodgeDetector(bonus=0.25, column_radius=8.0, required_aligned=2)
-        ale = FakeALE()
+    def step(self, player_x, *bullets, bunker=(), color=_ENEMY):
+        self.ale.frame.fill(0)
+        for x, y in bunker:
+            self.ale.frame[y, x] = _BUNKER
+        for x, bottom in bullets:
+            self.ale.frame[bottom - 7:bottom + 1, x] = color
+        return self.detector.step(self.ale, player_x)
 
-        # A bullet close to the player (bottom 183, imminent) in the player's
-        # column; the player dodges out of the column on the third step.
-        with patch("scripts.danger._detect", return_value=([], [])):
-            with patch.object(
-                detector, "_enemy_bullets", return_value=[(50, 175, 183)]
-            ):
-                r1 = detector.step(ale, 50.0)  # bullet enters player's column
-                r2 = detector.step(ale, 50.0)  # still aligned (threat grows)
-                r3 = detector.step(ale, 70.0)  # player dodges out of the column
-        self.assertAlmostEqual(r1, 0.0)
-        self.assertAlmostEqual(r2, 0.0)
-        self.assertAlmostEqual(r3, 0.25)
+    def test_player_pixel_x_matches_real_ale_ship_when_moving_both_ways(self):
+        env = make_env(42, render_mode="rgb_array")
+        try:
+            env.reset(seed=42)
+            centers = []
+            for action, count in ((1, 60), (2, 18), (3, 18)):
+                for _ in range(count):
+                    env.step(action)
+                _, xs = np.where(np.all(env.render()[182:195] == _SHIP, axis=-1))
+                self.assertGreaterEqual(len(xs), 30)
+                center = float(xs.mean())
+                centers.append(center)
+                self.assertLessEqual(
+                    abs(player_pixel_x(env.unwrapped.ale.getRAM()) - center), 1.0
+                )
+            self.assertGreater(centers[1], centers[0] + 20)
+            self.assertLess(centers[2], centers[1] - 5)
+        finally:
+            env.close()
 
-    def test_dodge_detector_no_reward_if_bullet_vanishes(self) -> None:
-        detector = DodgeDetector(bonus=0.25, column_radius=8.0, required_aligned=1)
-        ale = FakeALE()
+    def test_descending_projectile_is_rewarded_only_once(self):
+        self.assertEqual(self.step(50, (50, 161)), 0.0)
+        self.assertEqual(self.step(50, (50, 165)), 0.0)
+        self.assertEqual(self.step(70, (50, 169)), 0.25)
+        self.assertEqual(self.step(50, (50, 173)), 0.0)
+        self.assertEqual(self.step(70, (50, 177)), 0.0)
 
-        # Bullet is present for two steps, then disappears (missed/passed), while
-        # the player does not move: no dodge should fire.
-        with patch("scripts.danger._detect", return_value=([], [])):
-            with patch.object(
-                detector, "_enemy_bullets", side_effect=[[(50, 175, 183)], []]
-            ):
-                r1 = detector.step(ale, 50.0)
-                r2 = detector.step(ale, 50.0)
-        self.assertAlmostEqual(r1, 0.0)
-        self.assertAlmostEqual(r2, 0.0)
+    def test_ttc_uses_speed_at_the_same_distance(self):
+        for speed, expected in ((2, 0.0), (5, 0.25)):
+            with self.subTest(speed=speed):
+                self.detector.reset()
+                self.step(50, (50, 161 - speed))
+                self.step(50, (50, 161))
+                self.assertEqual(self.step(70, (50, 161 + speed)), expected)
 
-    def test_dodge_detector_ttc_gating_blocks_far_bullet(self) -> None:
-        detector = DodgeDetector(bonus=0.25, column_radius=8.0, required_aligned=1)
-        ale = FakeALE()
+    def test_requires_the_configured_number_of_aligned_samples(self):
+        self.detector = DodgeDetector(bonus=0.25, required_aligned=2)
+        self.step(50, (50, 161))
+        self.step(50, (50, 165))
+        self.assertEqual(self.step(70, (50, 169)), 0.0)
+        self.step(50, (50, 173))
+        self.step(50, (50, 177))
+        self.assertEqual(self.step(70, (50, 181)), 0.25)
 
-        # A bullet far above the player (bottom 100, not imminent): even though
-        # the player moves out of its column, no dodge fires.
-        with patch("scripts.danger._detect", return_value=([], [])):
-            with patch.object(
-                detector, "_enemy_bullets", return_value=[(50, 92, 100)]
-            ):
-                r1 = detector.step(ale, 50.0)
-                r2 = detector.step(ale, 70.0)  # player moves out of column
-        self.assertAlmostEqual(r1, 0.0)
-        self.assertAlmostEqual(r2, 0.0)
+    def test_disappearing_bullet_does_not_reward_even_if_player_moves(self):
+        self.step(50, (50, 161))
+        self.step(50, (50, 165))
+        self.assertEqual(self.step(70), 0.0)
+        self.assertEqual(self.step(70, (50, 173)), 0.0)
+
+    def test_bunker_pixels_block_reward_in_either_frame(self):
+        bunker = ((45, 172),)
+        for before, after in ((bunker, ()), ((), bunker), (bunker, bunker)):
+            with self.subTest(before=before, after=after):
+                self.detector.reset()
+                self.step(45, (45, 161))
+                self.step(45, (45, 165), bunker=before)
+                self.assertEqual(self.step(70, (45, 169), bunker=after), 0.0)
+
+    def test_gap_in_bunker_does_not_block_projectile(self):
+        bunker = ((44, 172), (46, 172))
+        self.step(45, (45, 161), bunker=bunker)
+        self.step(45, (45, 165), bunker=bunker)
+        self.assertEqual(self.step(70, (45, 169), bunker=bunker), 0.25)
+
+    def test_ascending_or_non_enemy_projectiles_do_not_earn_reward(self):
+        self.step(50, (50, 180))
+        self.step(50, (50, 176))
+        self.assertEqual(self.step(70, (50, 172)), 0.0)
+        self.detector.reset()
+        self.step(50, (50, 161), color=_SHIP)
+        self.step(50, (50, 165), color=_SHIP)
+        self.assertEqual(self.step(70, (50, 169), color=_SHIP), 0.0)
+
+    def test_unmatched_or_ambiguous_projectiles_do_not_continue_threat(self):
+        for current in (((53, 169),), ((49, 169), (51, 169)), ((50, 182),)):
+            with self.subTest(current=current):
+                self.detector.reset()
+                self.step(50, (50, 161))
+                self.step(50, (50, 165))
+                self.assertEqual(self.step(70, *current), 0.0)
+
+    def test_projectile_at_impact_row_does_not_earn_reward(self):
+        self.step(50, (50, 177))
+        self.step(50, (50, 181))
+        self.assertEqual(self.step(70, (50, 185)), 0.0)
+
+    def test_life_loss_or_reset_clears_pending_threat(self):
+        for lose_life in (True, False):
+            with self.subTest(lose_life=lose_life):
+                self.detector.reset()
+                self.step(50, (50, 161))
+                self.step(50, (50, 165))
+                if lose_life:
+                    self.ale.lives_remaining -= 1
+                else:
+                    self.detector.reset()
+                self.assertEqual(self.step(70, (50, 169)), 0.0)
 
 
 if __name__ == "__main__":

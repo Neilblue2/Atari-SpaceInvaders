@@ -1,62 +1,69 @@
-"""Bullet-threat detection for the Space Invaders dodge reward.
-
-Detects enemy bullets (descending thin vertical lines), the static bunkers that
-can block them, and emits a +bonus when the player successfully dodges a bullet
-that had been threatening it (in its column, unblocked) for a few consecutive
-steps. The player's horizontal position comes from RAM (byte 28), which is far
-more reliable than pixel detection.
-"""
+"""Track descending enemy projectiles and reward verified dodges in Space Invaders."""
 
 from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
-# Player horizontal position (verified against ALE 0.12.1): 35 = one wall,
-# 117 = the other. Maps linearly to the 160-wide pixel space.
-PLAYER_X_RAM = 28
-_PIXEL_OFFSET = 122.0
-_PIXEL_SCALE = 0.92
 
-# The player ship never moves vertically; its row is fixed near the bottom of
-# the 210-tall ALE screen.
-PLAYER_ROW = 185.0
+PLAYER_X_RAM = 28
+PLAYER_ROW = 185
+_PROJECTILE_TOP = 50
+_ENEMY_COLOR = (142, 142, 142)
+_BUNKER_COLOR = (181, 83, 40)
+_MAX_DESCENT = 12  # Pixels per agent step, with four ALE frames per step.
 
 
 def player_pixel_x(ram: np.ndarray) -> float:
-    return _PIXEL_OFFSET - _PIXEL_SCALE * int(ram[PLAYER_X_RAM])
+    # In ALE 0.12.1 the visible ship center is RAM[28] + 1 to +3 pixels.
+    return float(int(ram[PLAYER_X_RAM]) + 2)
 
 
-def _detect(grayscale: np.ndarray) -> tuple[list, list]:
-    """Return (bullets, shields) from one grayscale frame.
+@dataclass(frozen=True)
+class _Bullet:
+    left: int
+    right: int
+    top: int
+    bottom: int
 
-    bullets: list of (x, top, bottom) for thin vertical components below the
-             alien block (candidate projectiles).
-    shields: list of (x, y, w, h) for bunker blocks between aliens and player.
-    """
-    mask = (grayscale > 100).astype(np.uint8)
-    count, labels, stats, centroids = cv2.connectedComponentsWithStats(
-        mask, connectivity=8
-    )
-    bullets = []
-    shields = []
-    for index in range(1, count):
-        x, y, w, h, area = stats[index]
-        if w <= 2 and h >= 4 and 50 <= y <= 195:
-            bullets.append((int(centroids[index][0]), int(y), int(y + h)))
-        elif 6 <= w <= 22 and 10 <= h <= 26 and 150 <= y <= 182:
-            shields.append((int(x), int(y), int(w), int(h)))
-    return bullets, shields
+    @property
+    def x(self) -> float:
+        return (self.left + self.right) / 2
+
+    def follows(self, previous: _Bullet) -> bool:
+        return (
+            abs(self.x - previous.x) <= 1
+            and 0 < self.top - previous.top <= _MAX_DESCENT
+            and 0 < self.bottom - previous.bottom <= _MAX_DESCENT
+        )
+
+
+@dataclass(frozen=True)
+class _Track:
+    bullet: _Bullet
+    aligned_steps: int = 0
+    rewarded: bool = False
+
+
+def _detect_bullets(rgb: np.ndarray) -> list[_Bullet]:
+    mask = cv2.inRange(rgb[_PROJECTILE_TOP:], _ENEMY_COLOR, _ENEMY_COLOR)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    return [
+        _Bullet(x, x + width - 1, y + _PROJECTILE_TOP,
+                y + _PROJECTILE_TOP + height - 1)
+        for x, y, width, height, _ in stats[1:].tolist()
+        if width <= 2 and 4 <= height <= 12
+    ]
 
 
 class DodgeDetector:
-    """Detect successful dodges and return a reward for each one.
+    """Reward moving out of a confirmed, unblocked projectile's path once.
 
-    A bullet is *threatening* when it is descending, within ``column_radius``
-    pixels of the player's center, and not blocked by a bunker. When a bullet
-    that was threatening for at least ``required_aligned`` consecutive steps
-    becomes non-threatening *because the player moved* (and it has not yet
-    reached the player's row), a dodge is recorded and ``bonus`` is returned.
+    A projectile must be matched uniquely between successive frames. TTC is
+    measured in agent steps using its observed downward displacement.
     """
 
     def __init__(
@@ -64,7 +71,7 @@ class DodgeDetector:
         bonus: float,
         column_radius: float = 8.0,
         required_aligned: int = 1,
-        ttc_threshold: float = 25.0,
+        ttc_threshold: float = 6.0,
     ) -> None:
         if bonus < 0:
             raise ValueError("Dodge bonus must be non-negative.")
@@ -73,85 +80,63 @@ class DodgeDetector:
         if required_aligned < 1:
             raise ValueError("required_aligned must be at least 1.")
         if ttc_threshold <= 0:
-            raise ValueError("ttc_threshold must be positive.")
+            raise ValueError("TTC threshold in agent steps must be positive.")
         self.bonus = bonus
         self.column_radius = column_radius
         self.required_aligned = required_aligned
         self.ttc_threshold = ttc_threshold
-        self._grayscale = np.empty((210, 160), dtype=np.uint8)
-        self._prev_bullets: list[tuple[int, int, int]] = []
-        # bx -> (aligned_steps, last_bottom_y)
-        self._threats: dict[int, tuple[int, int]] = {}
-        self._prev_player_x: float | None = None
+        self._rgb = np.empty((210, 160, 3), dtype=np.uint8)
+        self.reset()
 
     def reset(self) -> None:
-        self._prev_bullets = []
-        self._threats = {}
-        self._prev_player_x = None
-
-    def _enemy_bullets(self, bullets: list) -> list:
-        enemy = []
-        for bx, by, bend in bullets:
-            matches = [
-                m for m in self._prev_bullets if abs(m[0] - bx) <= 6
-            ]
-            if matches:
-                closest = min(matches, key=lambda m: abs(m[1] - by))
-                if by > closest[1]:
-                    enemy.append((bx, by, bend))
-            else:
-                # Newly appeared below the aliens: assume enemy. The player's
-                # own bullet spawns just above the player and ascends, so it
-                # is filtered out by the descending check on later steps.
-                enemy.append((bx, by, bend))
-        return enemy
-
-    def _blocked(self, bx: int, by: int, shields: list) -> bool:
-        for sx, sy, sw, sh in shields:
-            if sx <= bx <= sx + sw and by < sy:
-                return True
-        return False
+        self._tracks: list[_Track] = []
+        self._prev_player_x: float | None = None
+        self._lives: int | None = None
 
     def step(self, ale, player_x: float) -> float:
-        """Advance one agent step and return the dodge reward for that step."""
-        ale.getScreenGrayscale(self._grayscale)
-        bullets, shields = _detect(self._grayscale)
-        enemy = self._enemy_bullets(bullets)
+        """Advance one agent step and return the total verified dodge bonus."""
+        lives = ale.lives()
+        if self._lives is not None and lives != self._lives:
+            self.reset()
+        self._lives = lives
 
-        threatening: dict[int, tuple[int, int]] = {}
-        for bx, by, bend in enemy:
-            if abs(bx - player_x) <= self.column_radius and not self._blocked(
-                bx, by, shields
-            ):
-                threatening[bx] = (by, bend)
+        ale.getScreenRGB(self._rgb)
+        bullets = _detect_bullets(self._rgb)
+        bunkers = cv2.inRange(self._rgb[:PLAYER_ROW], _BUNKER_COLOR, _BUNKER_COLOR)
+        candidates = [
+            [index for index, track in enumerate(self._tracks)
+             if bullet.follows(track.bullet)]
+            for bullet in bullets
+        ]
+        match_counts = Counter(index for matches in candidates for index in matches)
 
+        tracks = []
         reward = 0.0
-        if self._prev_player_x is not None:
-            moved = abs(player_x - self._prev_player_x) > 0.5
-            for bx, (count, last_bottom) in list(self._threats.items()):
-                still_threat = bx in threatening
-                if still_threat:
-                    self._threats[bx] = (count + 1, threatening[bx][1])
-                else:
-                    # The bullet is no longer threatening. It counts as a dodge
-                    # only if the player moved away, the bullet had been aligned
-                    # long enough, and it was close to impact (TTC gating).
-                    player_safe = abs(bx - player_x) > self.column_radius
-                    imminent = last_bottom >= PLAYER_ROW - self.ttc_threshold
-                    if (
-                        moved
-                        and player_safe
-                        and imminent
-                        and count >= self.required_aligned
-                    ):
-                        reward += self.bonus
-                    del self._threats[bx]
+        for bullet, matches in zip(bullets, candidates):
+            if len(matches) != 1 or match_counts[matches[0]] != 1:
+                tracks.append(_Track(bullet))
+                continue
 
-        # Start (or restart) threat tracking for bullets currently threatening.
-        for bx, (by, bend) in threatening.items():
-            if bx not in self._threats:
-                self._threats[bx] = (1, bend)
+            previous = self._tracks[matches[0]]
+            speed = bullet.bottom - previous.bullet.bottom
+            ttc = (PLAYER_ROW - bullet.bottom) / speed
+            blocked = bunkers[bullet.bottom + 1:, bullet.left:bullet.right + 1].any()
+            imminent = 0 < ttc <= self.ttc_threshold and not blocked
+            aligned = abs(bullet.x - player_x) <= self.column_radius
+            aligned_steps = previous.aligned_steps + 1 if imminent and aligned else 0
+            rewarded = previous.rewarded
+            if (
+                imminent
+                and not rewarded
+                and previous.aligned_steps >= self.required_aligned
+                and self._prev_player_x is not None
+                and abs(bullet.x - self._prev_player_x) <= self.column_radius
+                and not aligned
+            ):
+                reward += self.bonus
+                rewarded = True
+            tracks.append(_Track(bullet, aligned_steps, rewarded))
 
-        self._prev_bullets = bullets
+        self._tracks = tracks
         self._prev_player_x = player_x
         return reward

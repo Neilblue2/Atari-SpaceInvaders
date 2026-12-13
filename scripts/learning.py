@@ -91,7 +91,7 @@ def optimize(
             beta=priority_beta,
         )
     elif replay_sampling == "uniform":
-        batch = replay.sample(batch_size)
+        batch, sample_indices = replay.sample_with_indices(batch_size)
     else:
         raise ValueError(f"Unknown replay sampling mode: {replay_sampling!r}.")
     states, actions, rewards, next_states, dones = batch
@@ -103,9 +103,12 @@ def optimize(
 
     current_q = online(state_tensor).gather(1, action_tensor).squeeze(1)
     next_q = bootstrap_q_values(online, target, next_state_tensor, double_dqn)
-    # The stored reward is the n-step return, so the bootstrap is discounted by
-    # gamma ** n_step. Terminal/partial transitions carry done=1 and are masked.
-    expected_q = reward_tensor + (gamma**n_step) * (1.0 - done_tensor) * next_q
+    discount = gamma
+    if n_step > 1:
+        lengths = replay.partial_horizons[sample_indices]
+        horizons = np.where(lengths > 0, lengths, n_step)
+        discount = torch.as_tensor(gamma ** horizons, dtype=next_q.dtype, device=device)
+    expected_q = reward_tensor + discount * (1.0 - done_tensor) * next_q
 
     td_errors = expected_q - current_q
     if td_errors_out is not None:
@@ -127,7 +130,7 @@ def optimize(
     loss.backward()
     nn.utils.clip_grad_norm_(online.parameters(), max_norm=10.0)
     optimizer.step()
-    if sample_indices is not None:
+    if importance_weights is not None:
         replay.update_priorities(
             sample_indices,
             td_errors.detach().abs().cpu().numpy(),

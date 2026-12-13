@@ -398,6 +398,17 @@ def _info_values(infos: dict, key: str, count: int) -> np.ndarray:
     return values
 
 
+def _replay_observations(next_observations, terminated, truncated, infos):
+    """Recover the final frame for timeouts under SAME_STEP autoreset."""
+    timeouts = np.flatnonzero(truncated & ~terminated)
+    if not len(timeouts):
+        return next_observations
+    frames = next_observations.copy()
+    for index in timeouts:
+        frames[index] = infos["final_obs"][index]
+    return frames
+
+
 def _add_nstep_transitions(
     replay: FrameReplayBuffer,
     queues: list[deque],
@@ -406,14 +417,14 @@ def _add_nstep_transitions(
     dones: np.ndarray,
     next_observations: np.ndarray,
     gamma: float,
+    terminated: np.ndarray | None = None,
 ) -> None:
     """Append one frame per env and emit n-step transitions.
 
     ``rewards`` must already be the per-step training reward (base transform +
     shaping); this function only discounts and accumulates it. A sliding window
     of ``n_step`` steps gives one transition per step. When an episode ends, the
-    remaining partial windows are flushed with ``done=True`` (the bootstrap is
-    masked), so no return crosses an episode boundary.
+    remaining partial windows are flushed. Only terminations mask bootstrap.
     """
     for env_id, queue in enumerate(queues):
         state_frame_id = int(replay.current_frame_ids[env_id])
@@ -442,8 +453,9 @@ def _add_nstep_transitions(
                     entries[-1][4],
                     entries[start][1],
                     discounted,
-                    True,
+                    bool(dones[env_id] if terminated is None else terminated[env_id]),
                     env_id,
+                    horizon=len(entries) - start,
                 )
             queue.clear()
         elif len(queue) == replay.n_step:
@@ -524,12 +536,13 @@ def _run_training(
             dones = np.logical_or(terminated, truncated)
             # ``rewards`` already contains the configured base transform and
             # potential shaping; keep the raw ALE reward for comparable logs.
+            replay_obs = _replay_observations(next_observations, terminated, truncated, infos)
             if args.n_step == 1:
                 replay.add_batch(
                     actions,
                     rewards,
-                    dones,
-                    np.asarray(next_observations),
+                    terminated,
+                    replay_obs,
                 )
             else:
                 _add_nstep_transitions(
@@ -538,8 +551,9 @@ def _run_training(
                     actions,
                     rewards,
                     dones,
-                    next_observations,
+                    replay_obs,
                     gamma,
+                    terminated=terminated,
                 )
             episode_returns += _info_values(
                 infos, "raw_reward", args.num_envs
@@ -603,7 +617,10 @@ def _run_training(
                     }
                 )
                 metrics_file.flush()
-                replay.start_episode(np.asarray(next_observations[env_id]), int(env_id))
+                replay.start_episode(
+                    np.asarray(next_observations[env_id]), int(env_id),
+                    timeout=bool(truncated[env_id] and not terminated[env_id]),
+                )
                 episode_returns[env_id] = 0.0
                 episode_lengths[env_id] = 0
             observations = next_observations

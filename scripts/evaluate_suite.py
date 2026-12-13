@@ -137,8 +137,7 @@ def evaluate_group(
             previous_invaders = invaders
 
             player_x = player_pixel_x(env.unwrapped.ale.getRAM())
-            if detector.step(env.unwrapped.ale, player_x) > 0:
-                dodges += 1
+            dodges += int(detector.step(env.unwrapped.ale, player_x))
 
             lives = env.unwrapped.ale.lives()
             if lives < previous_lives:
